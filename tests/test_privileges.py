@@ -1,0 +1,109 @@
+"""SYSDBA and least-privilege accounts (needs the admin accounts of test_integration)."""
+
+import secrets
+
+import pytest
+from test_integration import ENGINES, Db, options
+
+from dbmasker.db import create_adapter
+from dbmasker.detect.scanner import scan
+from dbmasker.engine.runner import JobRunner
+from dbmasker.models import ConnectionConfig, MaskPlan, MaskRule, TablePlan
+
+ROWS = 1500
+USER = "dbm_t_low"
+
+
+def make_limited_user(db, password):
+    """A user that may only read and update the one table."""
+    run, table = db.adapter.execute, db.t("dbm_t_priv")
+    if db.engine == "postgresql":
+        if db.adapter.query(f"SELECT COUNT(*) FROM pg_roles WHERE rolname = '{USER}'")[0][0]:
+            run(f"DROP OWNED BY {USER}")
+            run(f"DROP ROLE {USER}")
+        run(f"CREATE ROLE {USER} LOGIN PASSWORD '{password}'")
+        run(f"GRANT SELECT, UPDATE ON {table} TO {USER}")
+        name = USER
+    elif db.engine == "mysql":
+        run(f"DROP USER IF EXISTS '{USER}'@'%%'")
+        run(f"CREATE USER '{USER}'@'%%' IDENTIFIED BY '{password}'")
+        run(f"GRANT SELECT, UPDATE ON {table} TO '{USER}'@'%%'")
+        name = USER
+    elif db.engine == "mssql":
+        db.adapter.commit()
+        db.adapter.conn.autocommit(True)
+        run(f"IF USER_ID('{USER}') IS NOT NULL DROP USER {USER}")
+        run(f"IF SUSER_ID('{USER}') IS NOT NULL DROP LOGIN {USER}")
+        run(f"CREATE LOGIN {USER} WITH PASSWORD = '{password}'")
+        run(f"CREATE USER {USER} FOR LOGIN {USER} WITH DEFAULT_SCHEMA = dbo")
+        run(f"GRANT SELECT, UPDATE ON {table} TO {USER}")
+        db.adapter.conn.autocommit(False)
+        name = USER
+    else:
+        with oracle_sys(db) as sys_adapter:
+            if sys_adapter.query("SELECT COUNT(*) FROM all_users WHERE username = 'DBM_T_LOW'")[0][0]:
+                sys_adapter.execute("DROP USER dbm_t_low CASCADE")
+            sys_adapter.execute(f'CREATE USER dbm_t_low IDENTIFIED BY "{password}"')
+            sys_adapter.execute("GRANT CREATE SESSION TO dbm_t_low")
+        run(f"GRANT SELECT, UPDATE ON {table} TO dbm_t_low")
+        name = "dbm_t_low"
+    db.adapter.commit()
+    return ConnectionConfig(db.engine, db.config.host, db.config.port, db.config.database, name, password)
+
+
+def oracle_sys(db):
+    return create_adapter(ConnectionConfig(
+        "oracle", db.config.host, db.config.port, db.config.database, "sys", db.config.password, sysdba=True
+    ))
+
+
+def build(db):
+    db.create(
+        "dbm_t_priv", [("id", "int NOT NULL PRIMARY KEY"), ("email", "str:100")],
+        [(i, f"u{i}@corp.az") for i in range(ROWS)],
+    )
+    return MaskPlan([TablePlan(db.schema, db.n("dbm_t_priv"), [MaskRule(db.n("email"), "email")])])
+
+
+@pytest.fixture(params=ENGINES)
+def db(request):
+    database = Db(request.param)
+    yield database
+    database.adapter.close()
+
+
+def assert_all_masked(db):
+    rows = db.fetch("dbm_t_priv", ["email"], ["id"])
+    assert len(rows) == ROWS and all(r[0].endswith("@example.com") for r in rows)
+
+
+def test_normal_user_can_scan_and_mask(db):
+    plan = build(db)
+    config = make_limited_user(db, "Lp9!" + secrets.token_hex(10))
+    with create_adapter(config) as adapter:
+        info = adapter.server_info()
+        assert not info.is_superuser
+        found = scan(adapter, [db.schema]).findings
+    assert [f.category for f in found if f.table == db.n("dbm_t_priv")] == ["email"]
+    result = JobRunner(config, plan, options(batch_size=400)).run()
+    assert result.ok, result.tables[0].error
+    assert any("local file" in i.message for i in result.issues)
+    assert_all_masked(db)
+
+
+def test_oracle_sysdba(db):
+    if db.engine != "oracle":
+        pytest.skip("Oracle only")
+    plan = build(db)
+    with oracle_sys(db) as adapter:
+        info = adapter.server_info()
+        assert info.privilege_label == "SYSDBA" and info.is_superuser
+        found = scan(adapter, [db.schema]).findings
+        assert not adapter.list_tables(["SYS"])  # Oracle maintained schemas are never offered
+    assert any(f.category == "email" for f in found)
+    config = ConnectionConfig(
+        "oracle", db.config.host, db.config.port, db.config.database, "sys", db.config.password, sysdba=True
+    )
+    result = JobRunner(config, plan, options()).run()
+    assert result.ok, result.tables[0].error
+    assert_all_masked(db)

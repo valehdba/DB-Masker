@@ -1,0 +1,20 @@
+# Throwaway databases for integration tests. Credentials are test-only.
+name: dbmasker-test
+services:
+  postgres:
+    image: postgres:${PG_VERSION:-14}
+    environment: {POSTGRES_PASSWORD: "${DBM_TEST_PASSWORD:?set DBM_TEST_PASSWORD}"}
+    ports: ["127.0.0.1:55432:5432"]
+  mysql:
+    image: mysql:8.0
+    environment: {MYSQL_ROOT_PASSWORD: "${DBM_TEST_PASSWORD:?}", MYSQL_DATABASE: dbm}
+    ports: ["127.0.0.1:53306:3306"]
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    environment: {ACCEPT_EULA: "Y", MSSQL_SA_PASSWORD: "${DBM_TEST_PASSWORD:?}"}
+    ports: ["127.0.0.1:51433:1433"]
+  oracle:
+    image: gvenzl/oracle-free:23-slim-faststart
+    environment: {ORACLE_PASSWORD: "${DBM_TEST_PASSWORD:?}", APP_USER: dbm, APP_USER_PASSWORD: "${DBM_TEST_PASSWORD:?}"}
+    ports: ["127.0.0.1:51521:1521"]

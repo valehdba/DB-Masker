@@ -1,0 +1,318 @@
+"""Common adapter behaviour.
+
+SQL is written with the ``PH`` sentinel as parameter placeholder; each driver
+converts it to its own paramstyle in :meth:`Adapter._render`.
+"""
+
+from __future__ import annotations
+
+import logging
+from abc import ABC, abstractmethod
+from collections.abc import Iterator, Sequence
+from typing import Any
+
+from dbmasker.models import Column, ConnectionConfig, ServerInfo, Table
+
+log = logging.getLogger("dbmasker.db")
+
+PH = "\x00"
+CHECKPOINT_TABLE = "dbmasker_checkpoint"
+TEMP_KEY_COLUMN = "dbmasker_rid"
+
+
+class Adapter(ABC):
+    engine: str = ""
+    #: True when a key-less table can be masked by streaming a row id in one transaction.
+    supports_row_id_stream = False
+    #: True when a temporary identity column can be added to key-less tables.
+    supports_temp_key = False
+    #: Column kinds that round-trip exactly and can drive keyset pagination.
+    key_kinds = ("int", "decimal", "string", "uuid", "date", "datetime", "binary")
+
+    def __init__(self, config: ConnectionConfig) -> None:
+        self.config = config
+        self.conn: Any = None
+
+    # -- connection ---------------------------------------------------------
+    @abstractmethod
+    def connect(self) -> None: ...
+
+    def close(self) -> None:
+        if self.conn is not None:
+            try:
+                self.conn.close()
+            except Exception:  # closing a broken connection must never raise
+                log.debug("close failed", exc_info=True)
+            self.conn = None
+
+    def __enter__(self) -> Adapter:
+        self.connect()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def commit(self) -> None:
+        self.conn.commit()
+
+    def rollback(self) -> None:
+        if self.conn is None:
+            return
+        try:
+            self.conn.rollback()
+        except Exception:
+            log.debug("rollback failed", exc_info=True)
+
+    def set_lock_timeout(self, seconds: int) -> None:  # noqa: B027
+        """Do not wait forever on locked rows."""
+
+    # -- execution ------------------------------------------------------------
+    def _render(self, sql: str, has_params: bool) -> str:
+        if not has_params:
+            return sql.replace(PH, "%s")
+        return sql.replace("%", "%%").replace(PH, "%s")
+
+    def query(self, sql: str, params: Sequence[Any] = ()) -> list[tuple]:
+        cursor = self.conn.cursor()
+        try:
+            if params:
+                cursor.execute(self._render(sql, True), tuple(params))
+            else:
+                cursor.execute(self._render(sql, False))
+            return [tuple(row) for row in cursor.fetchall()]
+        finally:
+            cursor.close()
+
+    def execute(self, sql: str, params: Sequence[Any] = ()) -> int:
+        cursor = self.conn.cursor()
+        try:
+            if params:
+                cursor.execute(self._render(sql, True), tuple(params))
+            else:
+                cursor.execute(self._render(sql, False))
+            return cursor.rowcount
+        finally:
+            cursor.close()
+
+    def execute_many(self, sql: str, rows: Sequence[Sequence[Any]]) -> None:
+        if not rows:
+            return
+        cursor = self.conn.cursor()
+        try:
+            cursor.executemany(self._render(sql, True), [tuple(r) for r in rows])
+        finally:
+            cursor.close()
+
+    # -- identifiers ----------------------------------------------------------
+    @abstractmethod
+    def quote(self, identifier: str) -> str: ...
+
+    def qualified(self, schema: str, table: str) -> str:
+        return f"{self.quote(schema)}.{self.quote(table)}"
+
+    # -- metadata -------------------------------------------------------------
+    @abstractmethod
+    def server_info(self) -> ServerInfo: ...
+
+    @abstractmethod
+    def list_tables(self, schemas: Sequence[str] | None = None) -> list[Table]:
+        """User tables with columns, keys, foreign keys, triggers and row estimates."""
+
+    @abstractmethod
+    def sample_rows(self, table: Table, columns: Sequence[str], limit: int) -> list[tuple]: ...
+
+    def count_rows(self, schema: str, table: str) -> int:
+        return int(self.query(f"SELECT COUNT(*) FROM {self.qualified(schema, table)}")[0][0])
+
+    # -- keyset batching --------------------------------------------------------
+    def _key_mark(self, table: Table, column: str) -> str:
+        """Placeholder for a key value compared with ``column``."""
+        return PH
+
+    def _after_clause(
+        self, table: Table, key_cols: Sequence[str], last_key: Sequence[Any]
+    ) -> tuple[str, list[Any]]:
+        """``key > last_key`` for composite keys, in an index friendly form."""
+        quoted = [self.quote(c) for c in key_cols]
+        marks = [self._key_mark(table, c) for c in key_cols]
+        parts, params = [], []
+        for i, col in enumerate(quoted):
+            terms = [f"{quoted[j]} = {marks[j]}" for j in range(i)] + [f"{col} > {marks[i]}"]
+            params.extend(list(last_key[:i]) + [last_key[i]])
+            parts.append("(" + " AND ".join(terms) + ")")
+        return "(" + " OR ".join(parts) + ")", params
+
+    def _limit_sql(self, select_list: str, source: str, where: str, order: str, limit: int) -> str:
+        where_sql = f" WHERE {where}" if where else ""
+        return f"SELECT {select_list} FROM {source}{where_sql} ORDER BY {order} LIMIT {int(limit)}"
+
+    def fetch_batch(
+        self,
+        table: Table,
+        key_cols: Sequence[str],
+        columns: Sequence[str],
+        last_key: Sequence[Any] | None,
+        size: int,
+    ) -> list[tuple]:
+        """Next ``size`` rows ordered by key, as ``(*key, *columns)``."""
+        select_list = ", ".join(self.quote(c) for c in [*key_cols, *columns])
+        where, params = ("", []) if last_key is None else self._after_clause(table, key_cols, last_key)
+        order = ", ".join(self.quote(c) for c in key_cols)
+        sql = self._limit_sql(select_list, self.qualified(table.schema, table.name), where, order, size)
+        return self.query(sql, params)
+
+    def update_batch(
+        self,
+        table: Table,
+        key_cols: Sequence[str],
+        columns: Sequence[str],
+        rows: Sequence[tuple[tuple, tuple]],
+    ) -> None:
+        """Apply ``rows`` of ``(key_values, new_values)``; caller owns the transaction."""
+        sets = ", ".join(f"{self.quote(c)} = {PH}" for c in columns)
+        where = " AND ".join(f"{self.quote(c)} = {PH}" for c in key_cols)
+        sql = f"UPDATE {self.qualified(table.schema, table.name)} SET {sets} WHERE {where}"
+        self.execute_many(sql, [(*new, *key) for key, new in rows])
+
+    # -- key-less tables --------------------------------------------------------
+    def stream_row_ids(
+        self, table: Table, columns: Sequence[str], size: int
+    ) -> Iterator[list[tuple[tuple, tuple]]]:
+        """Yield batches of ``(row_id, values)`` from a single read-consistent cursor."""
+        raise NotImplementedError
+
+    def update_by_row_id(
+        self, table: Table, columns: Sequence[str], rows: Sequence[tuple[tuple, tuple]]
+    ) -> None:
+        raise NotImplementedError
+
+    def add_temp_key(self, table: Table) -> None:
+        raise NotImplementedError
+
+    def drop_temp_key(self, table: Table) -> None:
+        raise NotImplementedError
+
+    def has_column(self, schema: str, table: str, column: str) -> bool:
+        rows = self.query(
+            f"SELECT COUNT(*) FROM information_schema.columns "
+            f"WHERE table_schema = {PH} AND table_name = {PH} AND column_name = {PH}",
+            (schema, table, column),
+        )
+        return rows[0][0] > 0
+
+    # -- checkpoints --------------------------------------------------------------
+    @abstractmethod
+    def default_schema(self) -> str: ...
+
+    @abstractmethod
+    def table_exists(self, schema: str, table: str) -> bool: ...
+
+    def _checkpoint_ddl(self, name: str) -> str:
+        return (
+            f"CREATE TABLE {name} (job_id VARCHAR(40) NOT NULL, table_name VARCHAR(300) NOT NULL, "
+            "state VARCHAR(4000), PRIMARY KEY (job_id, table_name))"
+        )
+
+    def _checkpoint_name(self) -> str:
+        return self.qualified(self.default_schema(), self.fold(CHECKPOINT_TABLE))
+
+    def fold(self, identifier: str) -> str:
+        """Server-side case folding for the identifiers this tool creates itself."""
+        return identifier
+
+    def ensure_checkpoint_table(self) -> None:
+        if not self.table_exists(self.default_schema(), self.fold(CHECKPOINT_TABLE)):
+            try:
+                self.execute(self._checkpoint_ddl(self._checkpoint_name()))
+                self.commit()
+            except Exception:
+                self.rollback()
+                # another worker may have created it meanwhile
+                if not self.table_exists(self.default_schema(), self.fold(CHECKPOINT_TABLE)):
+                    raise
+
+    def load_checkpoint(self, job_id: str, table_name: str) -> str | None:
+        rows = self.query(
+            f"SELECT state FROM {self._checkpoint_name()} WHERE job_id = {PH} AND table_name = {PH}",
+            (job_id, table_name),
+        )
+        return rows[0][0] if rows else None
+
+    def save_checkpoint(self, job_id: str, table_name: str, state: str) -> None:
+        """Upsert inside the current transaction, so data and progress commit together."""
+        updated = self.execute(
+            f"UPDATE {self._checkpoint_name()} SET state = {PH} WHERE job_id = {PH} AND table_name = {PH}",
+            (state, job_id, table_name),
+        )
+        if updated == 0:
+            self.execute(
+                f"INSERT INTO {self._checkpoint_name()} (job_id, table_name, state) VALUES ({PH}, {PH}, {PH})",
+                (job_id, table_name, state),
+            )
+
+    def delete_checkpoints(self, job_id: str) -> None:
+        self.execute(f"DELETE FROM {self._checkpoint_name()} WHERE job_id = {PH}", (job_id,))
+        self.commit()
+
+    def pending_checkpoints(self) -> list[tuple[str, str, str]]:
+        if not self.table_exists(self.default_schema(), self.fold(CHECKPOINT_TABLE)):
+            return []
+        return [
+            (r[0], r[1], r[2])
+            for r in self.query(f"SELECT job_id, table_name, state FROM {self._checkpoint_name()}")
+        ]
+
+    # -- errors -----------------------------------------------------------------
+    @abstractmethod
+    def is_transient(self, exc: BaseException) -> bool:
+        """Lost connection, deadlock or lock timeout: safe to reconnect and retry."""
+
+    def post_mask_advice(self) -> list[str]:
+        return []
+
+
+def build_tables(
+    column_rows: Sequence[tuple[str, str, Column]],
+    key_rows: Sequence[tuple[str, str, str, bool, str]],
+    fk_rows: Sequence[tuple[str, str, str, str, str, str, str]],
+    trigger_rows: Sequence[tuple[str, str, str]],
+    stat_rows: Sequence[tuple[str, str, int]],
+) -> list[Table]:
+    """Assemble catalog result sets (rows must be ordered by column position)."""
+    from dbmasker.models import ForeignKey, UniqueKey
+
+    tables: dict[tuple[str, str], Table] = {}
+    for schema, name, column in column_rows:
+        tables.setdefault((schema, name), Table(schema, name)).columns.append(column)
+
+    keys: dict[tuple[str, str, str], UniqueKey] = {}
+    for schema, name, key_name, primary, column in key_rows:
+        if (schema, name) not in tables:
+            continue
+        ident = (schema, name, key_name)
+        if ident not in keys:
+            keys[ident] = UniqueKey(key_name, [], bool(primary))
+            tables[(schema, name)].unique_keys.append(keys[ident])
+        keys[ident].columns.append(column)
+
+    fks: dict[tuple[str, str, str], ForeignKey] = {}
+    for schema, name, fk_name, column, ref_schema, ref_table, ref_column in fk_rows:
+        if (ref_schema, ref_table) in tables:
+            tables[(ref_schema, ref_table)].referenced_columns.add(ref_column)
+        if (schema, name) not in tables:
+            continue
+        ident = (schema, name, fk_name)
+        if ident not in fks:
+            fks[ident] = ForeignKey(fk_name, [], ref_schema, ref_table, [])
+            tables[(schema, name)].foreign_keys.append(fks[ident])
+        fks[ident].columns.append(column)
+        fks[ident].ref_columns.append(ref_column)
+
+    for schema, name, trigger in trigger_rows:
+        if (schema, name) in tables:
+            tables[(schema, name)].triggers.append(trigger)
+    for schema, name, estimate in stat_rows:
+        if (schema, name) in tables:
+            tables[(schema, name)].row_estimate = max(int(estimate or 0), 0)
+
+    return [t for k, t in sorted(tables.items()) if t.name.lower() != CHECKPOINT_TABLE]
