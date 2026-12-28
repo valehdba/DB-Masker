@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e ".[dev]"
+      - run: ruff check src tests packaging
+      - run: pytest -q tests/test_masking.py
+
+  integration:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ["14", "17"]
+    env:
+      PG_VERSION: ${{ matrix.pg }}
+      DBMASKER_TEST_POSTGRESQL: "127.0.0.1:55432:postgres:postgres"
+      DBMASKER_TEST_MYSQL: "127.0.0.1:53306:dbm:root"
+      DBMASKER_TEST_MSSQL: "127.0.0.1:51433:dbm:sa"
+      DBMASKER_TEST_ORACLE: "127.0.0.1:51521:FREEPDB1:dbm"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - name: Generate a throwaway database password
+        run: |
+          password="Dbm$(openssl rand -hex 10)aA1"
+          echo "::add-mask::$password"
+          echo "DBM_TEST_PASSWORD=$password" >> "$GITHUB_ENV"
+          echo "DBMASKER_TEST_PASSWORD=$password" >> "$GITHUB_ENV"
+      - run: docker compose -f docker-compose.test.yml up -d --quiet-pull
+      - run: python tests/wait_for_databases.py
+        env:
+          PYTHONPATH: tests
+      - run: pytest -q
+
+  windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: pytest -q tests/test_masking.py
+      - run: pyinstaller --noconfirm packaging/dbmasker.spec
+      - name: Smoke test the executables
+        shell: pwsh
+        run: |
+          .\dist\dbmasker-cli.exe selftest
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $gui = Start-Process .\dist\DBMasker.exe -ArgumentList "--smoke-test" -PassThru
+          if (-not $gui.WaitForExit(120000)) { $gui.Kill(); throw "GUI did not exit" }
+          if ($gui.ExitCode -ne 0) { throw "GUI smoke test failed: $($gui.ExitCode)" }
+      - name: Scan and mask a real PostgreSQL with the built exe
+        shell: pwsh
+        run: |
+          $data = "$env:RUNNER_TEMP\pgdata"
+          & "$env:PGBIN\initdb.exe" -D $data -U postgres -A trust -E UTF8 | Out-Null
+          & "$env:PGBIN\pg_ctl.exe" -D $data -o "-p 55432" -l "$env:RUNNER_TEMP\pg.log" -w start
+          $psql = "$env:PGBIN\psql.exe"
+          & $psql -h 127.0.0.1 -p 55432 -U postgres -v ON_ERROR_STOP=1 -c "CREATE TABLE customers (id int PRIMARY KEY, email text); INSERT INTO customers SELECT i, 'u' || i || '@corp.az' FROM generate_series(1, 5000) i"
+          $env:DBMASKER_PASSWORD = "unused-with-trust-auth"
+          $conn = @("--engine", "postgresql", "--host", "127.0.0.1", "--port", "55432", "--database", "postgres", "--user", "postgres")
+          .\dist\dbmasker-cli.exe scan @conn --plan "$env:RUNNER_TEMP\p.json"
+          if ($LASTEXITCODE -ne 0) { throw "scan failed" }
+          .\dist\dbmasker-cli.exe run @conn "$env:RUNNER_TEMP\p.json" --execute --confirm-database postgres
+          if ($LASTEXITCODE -ne 0) { throw "masking failed" }
+          $left = & $psql -h 127.0.0.1 -p 55432 -U postgres -tAc "SELECT count(*) FROM customers WHERE email NOT LIKE '%@example.com'"
+          if ($left.Trim() -ne "0") { throw "$left rows were not masked" }
+          & "$env:PGBIN\pg_ctl.exe" -D $data -w stop
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-FileHash dist\*.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content dist\SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DBMasker-windows
+          path: dist/
+          if-no-files-found: error

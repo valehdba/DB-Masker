@@ -1,0 +1,161 @@
+# DB Masker
+
+Find sensitive data in **PostgreSQL, Oracle, SQL Server and MySQL**, get masking advice, and mask it
+in place with deterministic methods, built-in lists or your own sample lists. Desktop application
+(`DBMasker.exe`) plus a command line tool (`dbmasker-cli.exe`).
+
+> **Masking is irreversible.** Run it on a restored copy or clone, never on production.
+
+## Download
+
+Get `DBMasker.exe` from [Releases](https://github.com/valehdba/DB-Masker/releases). No installation
+and no database client are needed. The binaries are not code-signed, so Windows SmartScreen may
+warn on first start; compare the file with `SHA256SUMS.txt`.
+
+## Workflow
+
+| Step | What you do |
+|------|-------------|
+| 1 Connect | Pick the engine, **Test connection**, then Connect. Profiles are saved without passwords. |
+| 2 Scan | Column names (EN, AZ, TR, RU) and sampled values are analysed. Review, export the report. |
+| 3 Plan | Adjust the method per column, add columns the scanner missed, save the plan. |
+| 4 Run | **Validate**, **Preview** (dry run), then **Execute** (type the database name to confirm). |
+
+Shortcuts: `Ctrl+1..5` switch pages, `F5` scans. A dark theme is under *View*.
+
+## Masking methods
+
+| Method | Keeps | Unique-safe |
+|--------|-------|-------------|
+| Format preserving | length, digit/letter shape, separators | yes |
+| Fake email (`example.com`) | valid address | yes |
+| Phone (keep prefix) | country/operator code | yes |
+| Turkish ID (TCKN) | valid checksum | yes |
+| Keyed hash (HMAC-SHA256) | stable pseudonym | yes |
+| Card number | Luhn check, optionally BIN | no |
+| IBAN | country, bank code, mod-97 checksum | no |
+| Names, city, address, company | realistic values from built-in lists | no |
+| My sample list | values from your TXT/CSV file | no |
+| Shift date, keep year, number noise, random in range | realistic distribution | no |
+| Set NULL, fixed value, redact, scrub text | | no |
+
+Methods are **deterministic**: equal input in the same category gives equal output, so joins still
+work. NULL and empty values stay as they are. By default the key is random per job. Enter a
+**passphrase** to get the same results across several databases.
+
+## Large tables and failures
+
+```mermaid
+flowchart LR
+    A[Preflight] --> B{Unique key?}
+    B -- yes --> C[Keyset batches<br/>commit data + checkpoint together]
+    B -- no, PostgreSQL/Oracle --> D[Stream by ctid/ROWID<br/>one transaction]
+    B -- no, MySQL/SQL Server --> E[Temporary identity column<br/>opt-in]
+    E --> C
+    C -- connection lost, deadlock --> F[Reconnect and continue]
+    F --> C
+```
+
+- Memory use depends on the batch size, not the table size. Batches are capped at 200 rows for
+  unbounded text columns.
+- The checkpoint table `dbmasker_checkpoint` is updated in the same transaction as the data and
+  emptied when the job completes. Without `CREATE TABLE` rights the journal is a local file.
+- A stopped or crashed job appears under **Unfinished jobs**; **Resume** continues where it stopped.
+  While a job is unfinished, its file in the application data folder holds the masking key (unless
+  you used a passphrase). Protect that folder.
+- Tables are processed in parallel; one failing table does not stop the others.
+- Without a unique key the whole table is one transaction: size undo/WAL for it.
+
+Measured on a laptop with local Docker databases (3 text columns, batch 5000, some engines
+emulated): 10,000 to 25,000 rows/s with about 50 MB of client memory. Your numbers will differ.
+
+## Preflight refuses plans that would fail half way
+
+Masked foreign key or referenced columns, `NOT NULL` columns set to NULL, unique columns with a
+method that would create duplicates, methods that do not fit the column type, generated columns,
+and tables with an unfinished job. It warns about triggers and temporal tables.
+
+## Accounts
+
+A dedicated least-privilege account is enough. `SELECT` and `UPDATE` on the tables are required;
+`CREATE TABLE` enables in-database checkpoints.
+
+```sql
+-- PostgreSQL
+GRANT USAGE, CREATE ON SCHEMA app TO masker;
+GRANT SELECT, UPDATE ON ALL TABLES IN SCHEMA app TO masker;
+
+-- MySQL (CREATE TEMPORARY TABLES makes updates much faster)
+GRANT SELECT, UPDATE, CREATE, CREATE TEMPORARY TABLES ON appdb.* TO 'masker'@'%';
+GRANT DELETE, INSERT ON appdb.dbmasker_checkpoint TO 'masker'@'%';
+
+-- SQL Server
+ALTER ROLE db_datareader ADD MEMBER masker;
+ALTER ROLE db_datawriter ADD MEMBER masker;
+GRANT CREATE TABLE TO masker;
+GRANT ALTER ON SCHEMA::dbo TO masker;
+
+-- Oracle
+GRANT CREATE SESSION, CREATE TABLE TO masker;
+GRANT UNLIMITED TABLESPACE TO masker;
+GRANT SELECT, UPDATE ON app.customers TO masker;
+```
+
+Superuser, `sysadmin` and Oracle **AS SYSDBA** connections work and are flagged in the status bar.
+Oracle-maintained schemas are never offered, and no objects are created in `SYS` or `SYSTEM`.
+
+## Command line
+
+```bash
+export DBMASKER_PASSWORD=...        # or you are prompted
+C="--engine postgresql --host db1 --database appcopy --user masker"
+dbmasker-cli test $C
+dbmasker-cli scan $C --schema app --plan app.plan.json --report findings.html
+dbmasker-cli run  $C app.plan.json                       # dry run
+dbmasker-cli run  $C app.plan.json --execute --confirm-database appcopy --report run.html
+dbmasker-cli run  $C --resume JOB_ID --execute --confirm-database appcopy
+```
+
+A dry run prints sample current and masked values to the terminal, so treat that output as
+sensitive. Exported reports list columns, methods and counts, not data; a database error message copied into
+a run report could quote a value.
+
+## After masking
+
+Old values survive in places an `UPDATE` cannot reach: dead tuples, undo, WAL/redo/binlog,
+flashback, CDC and temporal history, replicas and earlier backups. The application lists the
+steps for your engine when a job finishes. Then scan again and test the application.
+
+## Limitations
+
+- Binary, JSON, XML and array columns are not scanned; they can only be set to NULL.
+- The scanner samples rows and uses heuristics. It can miss data: review the schema yourself.
+- Foreign key columns cannot be masked while the constraint is enabled.
+- Oracle: waits on rows locked by another session are not time limited. Mask an idle copy.
+- SQL Server: Windows authentication is implemented but not tested; certificate verification is
+  not available (encryption can be required).
+- Tested against PostgreSQL 14 and 17, MySQL 8.0, SQL Server 2022 and Oracle 23ai Free.
+  MariaDB and older Oracle or SQL Server releases are not tested.
+
+## Development
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -e ".[dev]"
+ruff check src tests && pytest tests/test_masking.py
+
+# integration tests against all four engines (throwaway containers)
+export DBM_TEST_PASSWORD="Dbm$(openssl rand -hex 10)aA1" DBMASKER_TEST_PASSWORD="$DBM_TEST_PASSWORD"
+export DBMASKER_TEST_POSTGRESQL=127.0.0.1:55432:postgres:postgres \
+       DBMASKER_TEST_MYSQL=127.0.0.1:53306:dbm:root \
+       DBMASKER_TEST_MSSQL=127.0.0.1:51433:dbm:sa \
+       DBMASKER_TEST_ORACLE=127.0.0.1:51521:FREEPDB1:dbm
+export DBM_TEST_PASSWORD DBMASKER_TEST_PASSWORD
+docker compose -f docker-compose.test.yml up -d
+PYTHONPATH=tests python tests/wait_for_databases.py && pytest
+
+pyinstaller packaging/dbmasker.spec   # build on Windows for .exe
+```
+
+The `.exe` bundles Qt for Python (LGPLv3), psycopg (LGPLv3), pymssql/FreeTDS (LGPL),
+python-oracledb (Apache-2.0/UPL), PyMySQL (MIT) and cryptography (Apache-2.0/BSD).
