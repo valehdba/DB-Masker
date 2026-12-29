@@ -8,7 +8,7 @@ from typing import Any
 import psycopg
 
 from dbmasker.db.base import PH, Adapter, build_tables
-from dbmasker.models import Column, ServerInfo, Table
+from dbmasker.models import Column, ForeignKeyRef, ServerInfo, Table
 
 _KINDS = {
     "text": "string", "varchar": "string", "bpchar": "string", "name": "string", "citext": "string",
@@ -112,15 +112,7 @@ class PostgresAdapter(Adapter):
             f"WHERE {scope} AND k.ord <= i.indnkeyatts ORDER BY 1, 2, 3, k.ord",
             params,
         )
-        fks = self.query(
-            "SELECT n.nspname, c.relname, co.conname, a.attname, rn.nspname, rc.relname, ra.attname "
-            f"{base} JOIN pg_constraint co ON co.conrelid = c.oid AND co.contype = 'f' "
-            "CROSS JOIN LATERAL unnest(co.conkey, co.confkey) WITH ORDINALITY k(col, ref, ord) "
-            "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.col "
-            "JOIN pg_class rc ON rc.oid = co.confrelid JOIN pg_namespace rn ON rn.oid = rc.relnamespace "
-            "JOIN pg_attribute ra ON ra.attrelid = rc.oid AND ra.attnum = k.ref "
-            "WHERE n.nspname NOT LIKE 'pg\\_%' ORDER BY 1, 2, 3, k.ord"
-        )
+        fks = self._foreign_key_rows()
         triggers = self.query(
             f"SELECT n.nspname, c.relname, tg.tgname {base} "
             "JOIN pg_trigger tg ON tg.tgrelid = c.oid AND NOT tg.tgisinternal AND tg.tgenabled <> 'D' "
@@ -142,6 +134,43 @@ class PostgresAdapter(Adapter):
             table.partitioned = (table.schema, table.name) in partitioned
         self.rollback()
         return tables
+
+    def _foreign_key_rows(self) -> list[tuple]:
+        return self.query(
+            "SELECT n.nspname, c.relname, co.conname, a.attname, rn.nspname, rc.relname, ra.attname "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "JOIN pg_constraint co ON co.conrelid = c.oid AND co.contype = 'f' AND co.conparentid = 0 "
+            "CROSS JOIN LATERAL unnest(co.conkey, co.confkey) WITH ORDINALITY k(col, ref, ord) "
+            "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.col "
+            "JOIN pg_class rc ON rc.oid = co.confrelid JOIN pg_namespace rn ON rn.oid = rc.relnamespace "
+            "JOIN pg_attribute ra ON ra.attrelid = rc.oid AND ra.attnum = k.ref "
+            "WHERE n.nspname NOT LIKE 'pg\\_%' ORDER BY 1, 2, 3, k.ord"
+        )
+
+    def _stream_cursor(self) -> Any:
+        return self.conn.cursor(name="dbmasker_column")
+
+    def suspend_statement(self, fk: ForeignKeyRef) -> tuple[str, str]:
+        # an empty search path makes the definition schema qualified, so it restores from any session
+        self.execute("SET LOCAL search_path = pg_catalog")
+        definition = self.query(
+            "SELECT pg_get_constraintdef(co.oid) FROM pg_constraint co "
+            "JOIN pg_class c ON c.oid = co.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace "
+            f"WHERE n.nspname = {PH} AND c.relname = {PH} AND co.conname = {PH}",
+            (fk.schema, fk.table, fk.name),
+        )[0][0]
+        self.rollback()
+        target = f"ALTER TABLE {self.qualified(fk.schema, fk.table)}"
+        name = self.quote(fk.name)
+        return f"{target} DROP CONSTRAINT {name}", f"{target} ADD CONSTRAINT {name} {definition}"
+
+    def constraint_active(self, fk: ForeignKeyRef) -> bool:
+        return bool(self.query(
+            "SELECT COUNT(*) FROM pg_constraint co JOIN pg_class c ON c.oid = co.conrelid "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            f"WHERE n.nspname = {PH} AND c.relname = {PH} AND co.conname = {PH}",
+            (fk.schema, fk.table, fk.name),
+        )[0][0])
 
     def sample_rows(self, table: Table, columns: Sequence[str], limit: int) -> list[tuple]:
         select_list = ", ".join(self.quote(c) for c in columns)

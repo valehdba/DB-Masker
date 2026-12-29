@@ -9,7 +9,7 @@ from typing import Any
 import oracledb
 
 from dbmasker.db.base import PH, Adapter, build_tables
-from dbmasker.models import Column, ServerInfo, Table
+from dbmasker.models import Column, ForeignKeyRef, ServerInfo, Table
 
 oracledb.defaults.fetch_lobs = False
 oracledb.defaults.fetch_decimals = True
@@ -187,7 +187,17 @@ class OracleAdapter(Adapter):
             "ORDER BY 1, 2, 3, ic.column_position",
             params,
         )
-        fks = self.query(
+        fks = self._foreign_key_rows()
+        triggers = self.query(
+            "SELECT table_owner, table_name, trigger_name FROM all_triggers WHERE status = 'ENABLED' "
+            f"AND triggering_event LIKE '%UPDATE%' AND {self._owner_scope('table_owner', schemas)[0]}",
+            params,
+        )
+        stats = self.query(f"SELECT t.owner, t.table_name, t.num_rows FROM all_tables t WHERE {scope}", params)
+        return build_tables(columns, keys, fks, triggers, stats)
+
+    def _foreign_key_rows(self) -> list[tuple]:
+        return self.query(
             "SELECT c.owner, c.table_name, c.constraint_name, cc.column_name, r.owner, r.table_name, "
             "rc.column_name FROM all_constraints c "
             "JOIN all_cons_columns cc ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name "
@@ -197,13 +207,22 @@ class OracleAdapter(Adapter):
             f"WHERE c.constraint_type = 'R' AND c.status = 'ENABLED' AND {self._owner_scope('c.owner', None)[0]} "
             "ORDER BY 1, 2, 3, cc.position"
         )
-        triggers = self.query(
-            "SELECT table_owner, table_name, trigger_name FROM all_triggers WHERE status = 'ENABLED' "
-            f"AND triggering_event LIKE '%UPDATE%' AND {self._owner_scope('table_owner', schemas)[0]}",
-            params,
-        )
-        stats = self.query(f"SELECT t.owner, t.table_name, t.num_rows FROM all_tables t WHERE {scope}", params)
-        return build_tables(columns, keys, fks, triggers, stats)
+
+    def _constraint_flags(self, fk: ForeignKeyRef) -> tuple:
+        return self.query(
+            f"SELECT status, validated FROM all_constraints WHERE owner = {PH} AND table_name = {PH} "
+            f"AND constraint_name = {PH}",
+            (fk.schema, fk.table, fk.name),
+        )[0]
+
+    def suspend_statement(self, fk: ForeignKeyRef) -> tuple[str, str]:
+        target = f"ALTER TABLE {self.qualified(fk.schema, fk.table)}"
+        name = self.quote(fk.name)
+        validate = "VALIDATE" if self._constraint_flags(fk)[1] == "VALIDATED" else "NOVALIDATE"
+        return f"{target} DISABLE CONSTRAINT {name}", f"{target} ENABLE {validate} CONSTRAINT {name}"
+
+    def constraint_active(self, fk: ForeignKeyRef) -> bool:
+        return self._constraint_flags(fk)[0] == "ENABLED"
 
     def sample_rows(self, table: Table, columns: Sequence[str], limit: int) -> list[tuple]:
         select_list = ", ".join(self.quote(c) for c in columns)

@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
 )
 
 from dbmasker.db import create_adapter
-from dbmasker.engine.preflight import preflight
 from dbmasker.engine.runner import JobResult, JobRunner, PreflightError, TableProgress
 from dbmasker.engine.state import JobState
 from dbmasker.gui.common import AppState, Worker, button, make_table, page_layout, set_row, show_error
@@ -89,6 +88,10 @@ class RunPage(QWidget):
         self.pause.setSuffix(" ms")
         self.temp_key = QCheckBox("Allow a temporary key column for tables without a primary key "
                                   "(MySQL, SQL Server)")
+        self.foreign_keys = QCheckBox("Mask foreign key columns together "
+                                      "(constraints are suspended, then restored)")
+        self.verify = QCheckBox("Verify after masking")
+        self.verify.setChecked(True)
         self.passphrase = QLineEdit()
         self.passphrase.setEchoMode(QLineEdit.Password)
         self.passphrase.setPlaceholderText(
@@ -102,6 +105,8 @@ class RunPage(QWidget):
         row.addStretch()
         form.addRow(row)
         form.addRow(self.temp_key)
+        form.addRow(self.foreign_keys)
+        form.addRow(self.verify)
         form.addRow("Passphrase", self.passphrase)
         layout.addWidget(box)
 
@@ -130,8 +135,12 @@ class RunPage(QWidget):
         self.preview = make_table(["Table", "Column", "Current value", "Masked value"], stretch=3)
         for column, width in enumerate((200, 160, 260)):
             self.preview.setColumnWidth(column, width)
+        self.checks = make_table(["Result", "Table", "Column", "Check", "Detail"], stretch=4)
+        for column, width in enumerate((70, 190, 130, 290)):
+            self.checks.setColumnWidth(column, width)
         self.tabs.addTab(self.progress, "Progress")
         self.tabs.addTab(self.preview, "Preview")
+        self.tabs.addTab(self.checks, "Verification")
         self.tabs.addTab(self.log, "Messages")
         layout.addWidget(self.tabs, 1)
 
@@ -161,6 +170,7 @@ class RunPage(QWidget):
         return JobOptions(
             batch_size=self.batch.value(), workers=self.workers.value(), dry_run=dry_run,
             allow_temp_key=self.temp_key.isChecked(), pause_ms=self.pause.value(),
+            mask_foreign_keys=self.foreign_keys.isChecked(), verify=self.verify.isChecked(),
         )
 
     def _set_running(self, running: bool) -> None:
@@ -201,9 +211,7 @@ class RunPage(QWidget):
         config, plan, options = self.state.config, self.state.plan, self._options(False)
 
         def task(_: Worker):
-            with create_adapter(config) as adapter:
-                tables = adapter.list_tables(sorted({t.schema for t in plan.tables}))
-                return preflight(adapter, tables, plan, options)
+            return JobRunner(config, plan, options).validate()
 
         def done(value) -> None:
             issues, strategies = value
@@ -230,6 +238,9 @@ class RunPage(QWidget):
         config, plan = self.state.config, self.state.plan
         summary = (f"Target: {config.label()}\n\n{plan.rule_count()} columns in {len(plan.tables)} tables will be "
                    "overwritten permanently. The original values cannot be recovered from this application.")
+        if self.foreign_keys.isChecked():
+            summary += ("\n\nLinked foreign key columns are added to the plan. Their constraints are "
+                        "suspended during the job and restored when it completes.")
         dialog = ConfirmDialog(self, config.database or config.dsn, summary)
         if dialog.exec() == QDialog.Accepted:
             self._start(plan, self._options(False), None)
@@ -260,7 +271,8 @@ class RunPage(QWidget):
             return
         dialog = ConfirmDialog(
             self, self.state.config.database or self.state.config.dsn,
-            f"Discard job {job_id}? Tables stay partly masked and cannot be resumed afterwards.",
+            f"Discard job {job_id}? Tables stay partly masked and cannot be resumed afterwards."
+            + (f" Foreign keys stay suspended; restore script: {job.restore_script}" if job.constraints else ""),
         )
         dialog.ok.setText("Discard job")
         if dialog.exec() != QDialog.Accepted:
@@ -281,6 +293,7 @@ class RunPage(QWidget):
         self.export_button.setEnabled(False)
         self.log.clear()
         self.preview.setRowCount(0)
+        self.checks.setRowCount(0)
         self.progress.setRowCount(0)
         self.rows = {}
         self.summary.setText("Checking the plan...")
@@ -340,11 +353,23 @@ class RunPage(QWidget):
         self.log.append("\nBefore you share the masked database:")
         for advice in result.advice:
             self.log.append(f"• {advice}")
-        if result.ok:
-            self.summary.setText(f"✔ Masking completed (job {result.job_id}). See Messages for follow-up steps.")
-        else:
-            self.summary.setText(f"Job {result.job_id} is not finished. Fix the cause and press Resume.")
+        for check in result.checks:
+            row = self.checks.rowCount()
+            self.checks.insertRow(row)
+            set_row(self.checks, row, [check.status.upper(), check.table, check.column, check.name,
+                                       check.detail])
         self.tabs.setCurrentWidget(self.log)
+        if result.constraint_error:
+            self.log.append(f"Foreign keys were NOT restored: {result.constraint_error}\n"
+                            f"Restore script: {result.restore_script}")
+            self.summary.setText(f"✖ Foreign keys were not restored (job {result.job_id}). See Messages.")
+        elif any(t.status != "done" for t in result.tables):
+            self.summary.setText(f"Job {result.job_id} is not finished. Fix the cause and press Resume.")
+        elif not result.verified:
+            self.summary.setText(f"✖ Masked, but verification FAILED (job {result.job_id}).")
+            self.tabs.setCurrentWidget(self.checks)
+        else:
+            self.summary.setText(f"✔ Masking completed (job {result.job_id}). See Messages for follow-up steps.")
 
     def export(self) -> None:
         if not self.result:

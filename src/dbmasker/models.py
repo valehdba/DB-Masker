@@ -92,6 +92,19 @@ class ForeignKey:
 
 
 @dataclass
+class ForeignKeyRef:
+    """A foreign key with its child table: what has to be suspended and restored."""
+
+    schema: str
+    table: str
+    name: str
+    columns: list[str]
+    ref_schema: str
+    ref_table: str
+    ref_columns: list[str]
+
+
+@dataclass
 class Table:
     schema: str
     name: str
@@ -182,3 +195,5 @@ class JobOptions:
     pause_ms: int = 0  # throttle between batches
     lock_timeout_s: int = 30
     max_retries: int = 5
+    mask_foreign_keys: bool = False
+    verify: bool = True

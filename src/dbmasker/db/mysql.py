@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from typing import Any
 
 import pymysql
+import pymysql.cursors
 
 from dbmasker.db.base import PH, TEMP_KEY_COLUMN, Adapter, build_tables
 from dbmasker.models import Column, ServerInfo, Table
@@ -137,11 +138,7 @@ class MySQLAdapter(Adapter):
             )
             if c is not None
         ]
-        fks = self.query(
-            "SELECT table_schema, table_name, constraint_name, column_name, referenced_table_schema, "
-            "referenced_table_name, referenced_column_name FROM information_schema.key_column_usage "
-            "WHERE referenced_table_name IS NOT NULL ORDER BY 1, 2, 3, ordinal_position"
-        )
+        fks = self._foreign_key_rows()
         triggers = self.query(
             "SELECT event_object_schema, event_object_table, trigger_name FROM information_schema.triggers "
             f"WHERE event_manipulation = 'UPDATE' AND event_object_schema {scope}",
@@ -154,6 +151,21 @@ class MySQLAdapter(Adapter):
         )
         self.rollback()
         return build_tables(columns, keys, fks, triggers, stats)
+
+    def _foreign_key_rows(self) -> list[tuple]:
+        return self.query(
+            "SELECT table_schema, table_name, constraint_name, column_name, referenced_table_schema, "
+            "referenced_table_name, referenced_column_name FROM information_schema.key_column_usage "
+            "WHERE referenced_table_name IS NOT NULL ORDER BY 1, 2, 3, ordinal_position"
+        )
+
+    def _stream_cursor(self) -> Any:
+        return self.conn.cursor(pymysql.cursors.SSCursor)
+
+    def allow_reference_updates(self) -> None:
+        # Session only: nothing in the schema changes, and nothing is left behind after a crash.
+        self.execute("SET SESSION foreign_key_checks = 0")
+        self.commit()
 
     def sample_rows(self, table: Table, columns: Sequence[str], limit: int) -> list[tuple]:
         select_list = ", ".join(self.quote(c) for c in columns)

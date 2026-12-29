@@ -83,6 +83,10 @@ class JobState:
     secret_check: str = ""  # detects a wrong passphrase on resume
     status: str = "running"  # running | completed | failed | cancelled
     tables: dict[str, dict] = field(default_factory=dict)
+    # foreign key masking: constraints taken down, and common column limits per linked column
+    constraints: list[dict] = field(default_factory=list)
+    shapes: list[list] = field(default_factory=list)
+    samples: dict[str, dict] = field(default_factory=dict)  # table -> column -> keyed digests
 
     @staticmethod
     def new_id() -> str:
@@ -91,6 +95,11 @@ class JobState:
     @property
     def path(self) -> Path:
         return sub_dir("jobs") / f"{self.job_id}.json"
+
+    @property
+    def restore_script(self) -> Path:
+        """Plain SQL to put suspended constraints back by hand, if it ever comes to that."""
+        return sub_dir("jobs") / f"{self.job_id}.restore.sql"
 
     def save(self) -> None:
         write_json_atomic(self.path, asdict(self))
