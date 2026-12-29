@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dbmasker"
-version = "1.4.0"
+version = "2.0.0"
 description = "Find and mask sensitive data in PostgreSQL, Oracle, SQL Server and MySQL"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -27,6 +27,9 @@ dbmasker-gui = "dbmasker.gui.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"dbmasker.gui" = ["resources/icons/*", "resources/images/*", "resources/translations/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

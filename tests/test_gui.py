@@ -7,8 +7,11 @@ import threading
 import time
 import zipfile
 
-import gui_driver as driver
 import pytest
+
+pytest.importorskip("PySide6")  # the Oracle 11 test client has no desktop
+
+import gui_driver as driver  # noqa: E402
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from shiboken6 import isValid

@@ -703,3 +703,13 @@ def test_manifest_round_trip(stub):
     manifest = scan(stub(None)).manifest
     assert Manifest.from_dict(json.loads(json.dumps(manifest.to_dict()))) == manifest
     save_plan(MaskPlan(manifest=manifest.to_dict()), targets.targets_path().with_name("p.json"))
+
+
+def test_a_passphrase_seals_a_plan_without_the_credential_store(monkeypatch):
+    """The store of a desktop can open a dialog: a job started by a scheduler would wait for ever."""
+    from dbmasker import secretstore
+    from dbmasker.engine import approval
+
+    monkeypatch.setattr(secretstore, "_backend", lambda: pytest.fail("the credential store was used"))
+    plan = approval.seal(MaskPlan([TablePlan("s", "t", [MaskRule("c", "email")])]), "correct horse")
+    assert approval.sealed(plan, "correct horse") and not approval.sealed(plan, "wrong")

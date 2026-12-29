@@ -4,8 +4,11 @@ import os
 from dataclasses import replace
 
 import demo_data
-import gui_driver as driver
 import pytest
+
+pytest.importorskip("PySide6")  # the Oracle 11 test client has no desktop
+
+import gui_driver as driver  # noqa: E402
 from test_integration import ENGINES, Db
 
 from dbmasker.db import create_adapter

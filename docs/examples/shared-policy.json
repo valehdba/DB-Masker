@@ -1,0 +1,81 @@
+{
+  "name": "telecom-refresh",
+  "scope": "synthetic-2026-q1",
+  "version": 1,
+  "key_ref": "env:DBMASKER_SHARED_KEY",
+  "key_check": "93202cf122384c3aa94b6ca0",
+  "policy": {
+    "iban": {
+      "method": "iban",
+      "params": {
+        "keep_bank": 4
+      }
+    },
+    "salary": {
+      "method": "number_noise",
+      "params": {
+        "percent": 20
+      }
+    },
+    "credit_card": {
+      "method": "credit_card",
+      "params": {
+        "keep_bin": true
+      }
+    },
+    "phone": {
+      "method": "msisdn",
+      "params": {
+        "other": "fail"
+      }
+    },
+    "email": {
+      "method": "email",
+      "params": {
+        "domain": "example.com"
+      }
+    },
+    "national_id": {
+      "method": "format_preserving",
+      "params": {
+        "keep_prefix": 0
+      }
+    },
+    "address": {
+      "method": "address",
+      "params": {}
+    },
+    "birth_date": {
+      "method": "date_shift",
+      "params": {
+        "max_days": 365
+      }
+    },
+    "first_name": {
+      "method": "first_name",
+      "params": {}
+    },
+    "last_name": {
+      "method": "last_name",
+      "params": {}
+    },
+    "iccid": {
+      "method": "check_id",
+      "params": {
+        "keep_prefix": 7,
+        "check": "luhn"
+      }
+    },
+    "imsi": {
+      "method": "check_id",
+      "params": {
+        "keep_prefix": 5,
+        "check": "none"
+      }
+    }
+  },
+  "groups": [],
+  "algorithm": 1,
+  "normalization": 1,
+  "created": "2026-12-29"
+}

@@ -49,10 +49,13 @@ def _seal_key(by: str, salt: str, passphrase: str) -> bytes | None:
 
 
 def seal(plan: MaskPlan, passphrase: str = "") -> MaskPlan:
-    """Mark the plan as reviewed in its present form. Without any key it stays an unsealed draft."""
+    """Mark the plan as reviewed in its present form. Without any key it stays an unsealed draft.
+
+    A given passphrase is enough: the credential store may ask on a desktop nobody is sitting at.
+    """
     plan.version = VERSION
     by, salt = "store", ""
-    if secretstore.get_or_create("plan-seal") is None:
+    if passphrase or secretstore.get_or_create("plan-seal") is None:
         by, salt = "passphrase", secrets.token_hex(16)
     key = _seal_key(by, salt, passphrase)
     if key is None:
