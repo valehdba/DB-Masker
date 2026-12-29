@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.1 (not released)
+- When the check before **Start masking** breaks, for example because the connection is lost, the approval is withdrawn and
+  the reason is shown.
+- The buttons of the Execution Center fit in Russian on small windows.
+- The generated SQL scripts are tested with psql, mysql, sqlcmd and SQL*Plus on PostgreSQL 14 and 17, MySQL 8.0,
+  SQL Server 2022, Oracle 23ai, and by hand on Oracle 11.2.
+
 ## 2.1.0 (2026-12-29)
 - **Start masking** does the remaining steps with one button: it approves and validates the plan, asks once with the
   verified database name, masks and verifies. A database still has to be registered, and open points still stop it.
@@ -7,8 +14,7 @@
 - Live progress: percent, start time, duration, remaining time and expected finish, also in the status bar. The estimate
   uses the average speed of the last 20 seconds.
 - **Generate SQL script** writes the plan as a script that a DBA runs by hand (psql, mysql, sqlcmd, SQL*Plus). The key is
-  never in the file, the script refuses to run on another database, and columns it cannot mask are listed. New: not yet
-  tested as widely as the masking of the application.
+  never in the file, the script refuses to run on another database, and columns it cannot mask are listed.
 
 ## 2.0.2 (2026-12-29)
 - Azercell logo on the Dashboard, for light and dark themes.

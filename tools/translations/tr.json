@@ -549,6 +549,7 @@
  "Run a job with verification.": "Doğrulamalı bir iş çalıştırın.",
  "Running and unfinished jobs. A job continues where it stopped: no row is masked twice.": "Çalışan ve bitmemiş işler. İş kaldığı yerden devam eder: hiçbir satır iki kez maskelenmez.",
  "Running...": "Çalışıyor...",
+ "SQL script...": "SQL betiği...",
  "SQL to restore suspended constraints by hand. Resuming the job does the same.": "Askıya alınan kısıtları elle geri yüklemek için SQL. İşi sürdürmek de aynısını yapar.",
  "Safe stop": "Durdur",
  "Sample Lists": "Örnek Listeler",

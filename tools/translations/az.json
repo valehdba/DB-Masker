@@ -549,6 +549,7 @@
  "Run a job with verification.": "Yoxlama ilə iş icra edin.",
  "Running and unfinished jobs. A job continues where it stopped: no row is masked twice.": "İcradakı və bitməmiş işlər. İş dayandığı yerdən davam edir: heç bir sətir iki dəfə maskalanmır.",
  "Running...": "İcra olunur...",
+ "SQL script...": "SQL skript...",
  "SQL to restore suspended constraints by hand. Resuming the job does the same.": "Dayandırılmış məhdudiyyətləri əl ilə bərpa edən SQL. İşin davam etdirilməsi də eyni nəticəni verir.",
  "Safe stop": "Dayandır",
  "Sample Lists": "Nümunə siyahıları",
