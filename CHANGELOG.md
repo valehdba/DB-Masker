@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 (not released)
+## 2.0.0 (2026-12-29)
 
 ### Changed: action needed
 - Masking runs only on databases you approved (`target approve`, or **Register this database**). Production,

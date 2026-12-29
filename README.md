@@ -235,8 +235,9 @@ Then scan again and test the application.
   silently downgraded; use a trusted network. Windows authentication is implemented but not tested.
 - Oracle GoldenGate, external capture and jobs outside of the database are invisible to SQL: the approval of a
   target has to record who confirmed the isolation.
-- The Windows executable is built by CI on GitHub. Builds of this version have not been run there yet.
-- MariaDB is not tested. Tested: PostgreSQL 14 to 18, MySQL 8.0 and 8.4, SQL Server 2017, 2019 and 2022.
+- The Windows executables are built and tested by CI, not by a person on a Windows desktop, and are not signed.
+- MariaDB is not tested. Tested: PostgreSQL 14 to 18, MySQL 8.0 and 8.4, SQL Server 2017, 2019
+  and 2022; details in [critical-validation.md](docs/critical-validation.md).
 
 ## Oracle versions
 

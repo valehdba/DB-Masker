@@ -1,5 +1,6 @@
 """Wait until every database configured through DBMASKER_TEST_* accepts connections."""
 
+import os
 import sys
 import time
 
@@ -26,7 +27,11 @@ def grant_oracle_catalog() -> None:
 
 def main() -> int:
     deadline = time.monotonic() + 600
-    for engine in ENGINES:
+    configured = [e for e in ENGINES if os.environ.get(f"DBMASKER_TEST_{e.upper()}")]
+    if not configured:
+        print("no DBMASKER_TEST_* variable is set", file=sys.stderr)
+        return 1
+    for engine in configured:
         while True:
             try:
                 if engine == "mssql":

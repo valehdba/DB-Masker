@@ -29,6 +29,5 @@ strict masking on a real PostgreSQL, foreign keys, JSON and XML, and an Instant 
 
 ## Not verified yet
 
-Version 2.0.0 has not been built or started on Windows. The same spec was built on macOS (arm64): both programs
-started, every page opened, and an approved table was masked and verified. Scaling at 125 to 200 %, several
-monitors, the task bar icon and high contrast have to be checked by a person on Windows. The files are not signed.
+CI built version 2.0.0 on `windows-latest` and passed the checks above. Scaling at 125 to 200 %, several monitors, the task
+bar icon and high contrast have to be checked by a person on Windows. The files are not signed, so SmartScreen can warn.
