@@ -16,7 +16,7 @@ from dbmasker.models import Column, Finding, Table
 ID = "az_telecom"
 _PHONE_NAMES = re.compile(_t(
     "msisdn", "dn_num", "dn_number", "gsm_no", "gsm_number", "a_number", "b_number", "a_num", "b_num",
-    "calling_no", "called_no", "calling_number", "called_number", "caller_no", "subscriber_no", "abone_nomresi",
+    "cli", "calling_no", "called_no", "calling_number", "called_number", "caller_no", "subscriber_no", "abone_nomresi",
     "nomre", "telefon_nomresi"))
 #: Names of numbers that only look like phones or devices.
 _TECHNICAL = re.compile(r"_(order|invoice|payment|transaction|txn|batch|sequence|seq|timestamp|ts|date|time|amount|qty|"

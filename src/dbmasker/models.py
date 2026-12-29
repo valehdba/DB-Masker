@@ -32,6 +32,10 @@ class ConnectionConfig:
     tls: str = "default"
     ca_file: str = ""
     connect_timeout: int = 10
+    sid: str = ""  # Oracle, instead of a service name
+    wallet_dir: str = ""  # Oracle wallet (thin mode)
+    client_cert: str = ""  # PostgreSQL and MySQL
+    client_key: str = ""
 
     def __post_init__(self) -> None:
         if self.engine not in ENGINES:
@@ -46,7 +50,7 @@ class ConnectionConfig:
         return data
 
     def label(self) -> str:
-        where = self.dsn or f"{self.host}:{self.port}/{self.database}"
+        where = self.dsn or f"{self.host}:{self.port}/{self.database or self.sid}"
         return f"{ENGINES[self.engine]} {self.user}@{where}"
 
 

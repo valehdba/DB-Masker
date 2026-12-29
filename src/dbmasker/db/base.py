@@ -236,6 +236,53 @@ class Adapter(ABC):
         """Who answered. Reads only; anything unreadable is listed in ``unknown``."""
         return Identity(self.engine, unknown=["identity"])
 
+    # -- what the desktop application shows ---------------------------------------
+    def compatibility(self) -> tuple[bool, str]:
+        """``(needs attention, how this driver fits this server)``."""
+        return False, "supported"
+
+    def server_facts(self) -> dict[str, str]:
+        """Further facts about the server. Whatever cannot be read is left out."""
+        found = {}
+        for name, sql in self._facts:
+            try:
+                rows = self.query(sql)
+                if rows and rows[0][0] is not None:
+                    found[name] = str(rows[0][0])
+            except Exception as exc:
+                log.debug("%s is not readable: %s", name, type(exc).__name__)
+            self.rollback()
+        return found
+
+    _facts: tuple[tuple[str, str], ...] = ()
+
+    def update_rights(self, tables: Sequence[Table]) -> tuple[int | None, int]:
+        """``(tables this account may update, tables it may not)``; None when the server cannot say."""
+        return None, 0
+
+    def table_facts(self, schemas: Sequence[str] | None = None) -> dict[tuple[str, str], tuple[int | None, str]]:
+        """``(schema, table) -> (size in bytes, date of the last statistics)``."""
+        return {}
+
+    def views(self, schemas: Sequence[str] | None = None) -> list[tuple[str, str, str]]:
+        """``(schema, name, "view" or "materialized view")``."""
+        return []
+
+    def _index_rows(self, table: Table) -> list[tuple]:
+        """``(index, unique, column)`` in key order."""
+        return []
+
+    def table_objects(self, table: Table) -> dict[str, list[str]]:
+        """Indexes and partitions of one table, for display."""
+        found: dict[str, list[str]] = {}
+        for name, unique, column in self._index_rows(table):
+            label = f"{name}{' (unique)' if unique else ''}"
+            found.setdefault(label, []).append(str(column or "expression"))
+        parts = self.partitions(table) if table.partitioned else []
+        self.rollback()
+        return {"indexes": [f"{k}: {', '.join(c)}" for k, c in found.items()], "partitions": parts,
+                "triggers": list(table.triggers)}
+
     def denied_tables(self, schemas: Sequence[str] | None = None) -> list[tuple[str, str]]:
         """Tables the catalog shows although this account may not read them."""
         return []

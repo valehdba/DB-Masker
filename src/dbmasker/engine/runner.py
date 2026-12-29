@@ -21,7 +21,7 @@ from dbmasker.db.base import TEMP_KEY_COLUMN, Adapter
 from dbmasker.db.checks import Identity
 from dbmasker.detect.coverage import Readiness, assess, table_fingerprint
 from dbmasker.detect.rules import BY_ID
-from dbmasker.engine import mapping
+from dbmasker.engine import history, mapping
 from dbmasker.engine.approval import check_evidence
 from dbmasker.engine.copies import find_copies
 from dbmasker.engine.evidence import ColumnSums, EvidenceFile, KeyCheck
@@ -32,6 +32,7 @@ from dbmasker.engine.release import Release, decide
 from dbmasker.engine.split import claim_name, find_bounds, range_name, table_of
 from dbmasker.engine.state import JobState, decode_key, encode_key, row_digest
 from dbmasker.engine.targets import Target, match_target, settle
+from dbmasker.engine.validation import Validation, build
 from dbmasker.engine.verify import (
     Check,
     document_parts,
@@ -85,6 +86,12 @@ class TableProgress:
     rows_total: int = 0
     message: str = ""
     rows_per_second: float = 0.0
+    part: str = ""  # key range of a table shared by several workers
+    worker: str = ""
+    retries: int = 0
+    batch_ms: float = 0.0
+    checkpoint: str = ""  # time of the last durable batch
+    part_rows: int = 0
 
 
 @dataclass
@@ -197,6 +204,8 @@ class JobRunner:
         self.identity: Identity | None = None
         self.readiness: Readiness | None = None
         self.accepted: list = []
+        self.capability_results: list = []
+        self.row_estimate = 0
         self.db_checkpoints = False
         self.shapes: dict = {}
         self.linked = False  # linked columns are being masked: sessions must allow it
@@ -401,6 +410,7 @@ class JobRunner:
         if not self.options.dry_run:
             self._finish(result)
         result.finished = dt.datetime.now().isoformat(timespec="seconds")
+        history.record_job(result, self.config.label())
         return result
 
     def _prepare(self, adapter: Adapter, by_name: dict, relations: Relations | None, issues: list[Issue],
@@ -495,6 +505,10 @@ class JobRunner:
             _, _, found, strategies = self._check(adapter, "")
         return [*issues, *found], strategies
 
+    def inspect(self) -> Validation:
+        """``validate`` with everything that was checked, for people."""
+        return build(self, *self.validate())
+
     def _check(
         self, adapter: Adapter, resume_id: str
     ) -> tuple[list[Table], Relations | None, list[Issue], dict[str, Strategy]]:
@@ -506,10 +520,11 @@ class JobRunner:
         issues += self._local_job_conflicts(resume_id)
         issues += self._evidence_issues(adapter, tables, strict)
         issues += self._safety_issues(adapter, tables, strict)
-        issues += [Issue("warning", table, message) for table, message in find_copies(adapter, self.plan)]
+        issues += [Issue("warning", table, message, group="copies")
+                   for table, message in find_copies(adapter, self.plan)]
         if relations is not None:
-            issues += [Issue("error", t, m) for t, m in relations.errors]
-            issues += [Issue("warning", t, m) for t, m in relations.warnings]
+            issues += [Issue("error", t, m, group="foreign_key") for t, m in relations.errors]
+            issues += [Issue("warning", t, m, group="foreign_key") for t, m in relations.warnings]
         return tables, relations, issues, strategies
 
     def _evidence_issues(self, adapter: Adapter, tables: list[Table], strict: bool) -> list[Issue]:
@@ -543,7 +558,9 @@ class JobRunner:
         by_name = {(t.schema, t.name): t for t in tables}
         items = [(by_name[(p.schema, p.table)], [r.column for r in p.rules])
                  for p in self.plan.tables if (p.schema, p.table) in by_name]
-        unresolved, self.accepted = settle(adapter.capabilities(items), self.target)
+        self.capability_results = adapter.capabilities(items)
+        self.row_estimate = sum(t.row_estimate for t, _ in items)
+        unresolved, self.accepted = settle(self.capability_results, self.target)
         level = "error" if strict else "warning"
         found = [Issue(level, c.table or "-", f"{c.check}: {c.reason}"
                        + (" (can be accepted in the target approval)" if c.acknowledgeable else ""), "safety")
@@ -787,7 +804,8 @@ class JobRunner:
             touched = planned & {f"{t['schema']}.{t['table']}" for t in job.plan.get("tables", [])}
             if job.job_id != current_job and same and touched and job.prepared:
                 found.append(Issue("error" if not self.options.dry_run else "warning", ", ".join(sorted(touched)),
-                                   f"unfinished job {job.job_id} works on these tables: resume or discard it first"))
+                                   f"unfinished job {job.job_id} works on these tables: resume or discard it first",
+                                   group="recovery"))
         return found
 
     def _setup_checkpoints(self, adapter: Adapter, issues: list[Issue]) -> bool:
@@ -915,12 +933,13 @@ class JobRunner:
         total = len(bounds) + 1
         finished: list[int] = []
 
-        def report() -> None:
+        def report(part: str = "", part_rows: int = 0, batch_ms: float = 0.0) -> None:
             done, elapsed = self._rows(name), time.monotonic() - started
             self.progress(TableProgress(
                 name, "running", done, max(table.row_estimate, done),
                 f"{len(finished)} of {total} ranges done" if bounds else "",
-                (done - before) / elapsed if elapsed else 0.0,
+                (done - before) / elapsed if elapsed else 0.0, part.removeprefix(name).strip(":"),
+                threading.current_thread().name, 0, batch_ms, dt.datetime.now().strftime("%H:%M:%S"), part_rows,
             ))
 
         failed = threading.Event()
@@ -1034,7 +1053,8 @@ class JobRunner:
                 log.warning("%s: %s; retry %d in %ds", name, safe_error(exc), attempts, delay)
                 self.progress(TableProgress(table.full_name, "retrying", self._rows(table.full_name),
                                             table.row_estimate,
-                                            f"{safe_error(exc)} (retry {attempts} in {delay}s)"))
+                                            f"{safe_error(exc)} (retry {attempts} in {delay}s)",
+                                            worker=threading.current_thread().name, retries=attempts))
                 if self.cancel.wait(delay):
                     raise Cancelled from None
             finally:
@@ -1119,6 +1139,7 @@ class JobRunner:
         while True:
             if self.cancel.is_set() or stop.is_set():
                 raise Cancelled
+            began = time.monotonic()
             batch = adapter.fetch_batch(table, keys, columns, last_key, size, upper)
             if not batch:
                 break
@@ -1140,7 +1161,7 @@ class JobRunner:
             pending = {"last_key": checkpoint["last_key"], "rows": done, "size": len(batch),
                        "probe": probe, "before": before}
             self._commit(adapter, name, checkpoint, pending)
-            report()
+            report(name, done, (time.monotonic() - began) * 1000)
             if self.options.pause_ms:
                 self.cancel.wait(self.options.pause_ms / 1000)
         checkpoint = {"last_key": encode_key(last_key), "rows": done, "done": True}

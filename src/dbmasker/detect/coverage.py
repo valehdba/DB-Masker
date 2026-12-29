@@ -15,6 +15,7 @@ from dbmasker.models import MaskPlan, Table
 SAMPLED, INSPECTED, EMPTY, ALL_NULL = "sampled", "inspected", "empty", "all NULL"
 METADATA, GENERATED, UNSUPPORTED, IRRELEVANT = "metadata only", "generated", "unsupported type", "not text or number"
 LIMITED, FAILED, EXCLUDED, CANCELLED = "limit reached", "failed", "excluded", "cancelled"
+LEFT_OUT = "not scanned"
 #: Table states that leave something unknown.
 _OPEN = (FAILED, CANCELLED, "denied", "rows hidden", "missing")
 
@@ -58,6 +59,9 @@ class Manifest:
     profile: str = ""
     mode: str = ""
     sample: int = 0
+    only_tables: list[str] = field(default_factory=list)  # empty: every table in the scope
+    custom_rules: int = 0
+    disabled_rules: list[str] = field(default_factory=list)
     server: str = ""
     identity: dict[str, Any] = field(default_factory=dict)
     cancelled: bool = False
@@ -109,6 +113,7 @@ def assess(plan: MaskPlan) -> Readiness:
     manifest = Manifest.from_dict(plan.manifest)
     rules = {(t.schema, t.table, r.column) for t in plan.tables for r in t.rules}
     result.coverage += manifest.problems
+    result.unresolved += [f"the detection rule '{r}' was switched off" for r in manifest.disabled_rules]
     if manifest.cancelled:
         result.coverage.append("the scan was cancelled")
     if not manifest.readable:
@@ -127,8 +132,8 @@ def assess(plan: MaskPlan) -> Readiness:
             if plan.excluded(table.schema, table.table, column.name):
                 continue
             label, planned = f"{name}.{column.name}", (table.schema, table.table, column.name) in rules
-            if column.status == FAILED:
-                result.coverage.append(f"{label}: {column.detail or 'failed'}")
+            if column.status in (FAILED, LEFT_OUT):
+                result.coverage.append(f"{label}: {column.detail or column.status}")
             elif column.status == LIMITED:
                 message = f"{label}: inspection is incomplete ({column.detail})"
                 (result.unresolved if planned else result.coverage).append(message)

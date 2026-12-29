@@ -18,6 +18,9 @@ from dbmasker.db.checks import BLOCK, UNKNOWN, Capability, Identity
 from dbmasker.errors import TargetError
 
 ENVIRONMENTS = ("isolated_clone", "disposable")
+#: What a registered database is used for. Only shown: it never makes a target maskable.
+STAGES = ("TEST", "UAT", "DEVELOPMENT")
+PRODUCTION = "production"
 
 
 @dataclass
@@ -35,6 +38,41 @@ class Target:
     isolation: str = ""
     #: check name -> reason, for findings the operator accepts on this copy
     acknowledged: dict[str, str] = field(default_factory=dict)
+    stage: str = "TEST"
+
+
+def environment_of(identity: Identity) -> str:
+    """From the server's own answer and the operator's list, never from a name."""
+    if identity.role == "replica":
+        return "STANDBY"
+    try:
+        same = [t for t in load_targets() if _same_database(t, identity) and identity.node in t.nodes]
+    except TargetError:
+        return "UNKNOWN"
+    if any(t.environment == PRODUCTION for t in same):
+        return "PRODUCTION"
+    return same[0].stage if same and same[0].environment in ENVIRONMENTS else "UNKNOWN"
+
+
+def register_production(identity: Identity, alias: str, by: str) -> Target:
+    """Mark the connected database as one that must never be masked."""
+    if not alias.strip() or not by.strip() or not identity.fields:
+        raise TargetError("an alias, a name and a server that says who it is are required")
+    targets = load_targets()
+    if any(t.alias == alias and not (_same_database(t, identity) and t.environment == PRODUCTION) for t in targets):
+        raise TargetError(f"alias '{alias}' already names another entry")
+    target = Target(alias, identity.engine, PRODUCTION, identity.fields, [identity.node], approved_by=by,
+                    approved_at=dt.datetime.now().isoformat(timespec="seconds"), stage="PRODUCTION")
+    _store([*(t for t in targets if t.alias != alias), target])
+    return target
+
+
+def revoke(alias: str) -> None:
+    _store([t for t in load_targets() if t.alias != alias])
+
+
+def _store(targets: list[Target]) -> None:
+    write_json_atomic(targets_path(), {"version": 1, "targets": [asdict(t) for t in targets]})
 
 
 def targets_path() -> Path:
@@ -71,6 +109,8 @@ def match_target(identity: Identity) -> Target:
     if identity.writable is not True:
         raise TargetError("this database is read-only, or its state is unknown")
     same = [t for t in load_targets() if _same_database(t, identity)]
+    if any(t.environment == PRODUCTION and identity.node in t.nodes for t in same):
+        raise TargetError("this database is registered as PRODUCTION: it is never masked")
     if not same:
         raise TargetError("this database is not in the list of approved targets. Check it with "
                           "'dbmasker target show', then approve it with 'dbmasker target approve'")
@@ -90,10 +130,12 @@ def match_target(identity: Identity) -> Target:
 
 
 def approve(identity: Identity, alias: str, environment: str, approved_by: str, confirm: str,
-            isolation: str = "", acknowledged: dict[str, str] | None = None, expires: str = "") -> Target:
+            isolation: str = "", acknowledged: dict[str, str] | None = None, expires: str = "", stage: str = "TEST") -> Target:
     """Record an approval. ``confirm`` repeats the start of the fingerprint the operator reviewed."""
     if environment not in ENVIRONMENTS:
         raise TargetError(f"the environment must be {' or '.join(ENVIRONMENTS)}")
+    if stage not in STAGES:
+        raise TargetError(f"the stage must be {', '.join(STAGES)}")
     if not alias.strip() or not approved_by.strip():
         raise TargetError("an alias and the name of the approver are required")
     if identity.unknown:
@@ -108,9 +150,9 @@ def approve(identity: Identity, alias: str, environment: str, approved_by: str, 
             raise TargetError(f"alias '{alias}' already names another database")
         nodes = [*[n for n in old.nodes if n != identity.node], identity.node]  # another cluster member
     target = Target(alias, identity.engine, environment, identity.fields, nodes, "primary", approved_by, now,
-                    expires, isolation, dict(acknowledged or {}))
+                    expires, isolation, dict(acknowledged or {}), stage)
     kept = [t for t in targets if t.alias != alias]
-    write_json_atomic(targets_path(), {"version": 1, "targets": [asdict(t) for t in [*kept, target]]})
+    _store([*kept, target])
     return target
 
 

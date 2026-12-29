@@ -60,11 +60,15 @@ class OracleAdapter(Adapter):
         if not dsn:
             protocol = "tcps://" if c.tls in ("require", "verify") else ""
             dsn = f"{protocol}{c.host}:{c.port}/{c.database}"
+            if c.sid and not c.database:
+                dsn = oracledb.makedsn(c.host, c.port, sid=c.sid)
         kwargs: dict[str, Any] = {"user": c.user, "password": c.password, "dsn": dsn}
         if c.sysdba:
             kwargs["mode"] = oracledb.AUTH_MODE_SYSDBA
         if oracledb.is_thin_mode():
             kwargs["tcp_connect_timeout"] = c.connect_timeout
+            if c.wallet_dir:
+                kwargs.update(config_dir=c.wallet_dir, wallet_location=c.wallet_dir)
             if c.tls == "require":
                 kwargs["ssl_server_dn_match"] = False
         if c.tls == "verify":
@@ -143,6 +147,55 @@ class OracleAdapter(Adapter):
 
     def _context(self, name: str) -> str:
         return str(self.query(f"SELECT SYS_CONTEXT('USERENV', '{name}') FROM dual")[0][0] or "")
+
+    _facts = (("character set", "SELECT value FROM nls_database_parameters WHERE parameter = 'NLS_CHARACTERSET'"),
+              ("open mode", "SELECT open_mode FROM v$database"),
+              ("database role", "SELECT database_role FROM v$database"),
+              ("rac", "SELECT value FROM v$parameter WHERE name = 'cluster_database'"),
+              ("edition", "SELECT banner FROM v$version WHERE banner LIKE 'Oracle%'"))
+
+    def server_facts(self) -> dict[str, str]:
+        mode = "thin" if oracledb.is_thin_mode() else "thick"
+        client = "not used" if mode == "thin" else ".".join(map(str, oracledb.clientversion()))
+        return {"driver mode": mode, "client version": client, **super().server_facts()}
+
+    def compatibility(self) -> tuple[bool, str]:
+        text = f"python-oracledb {oracledb.__version__}, server {self.conn.version}"
+        if oracledb.is_thin_mode():
+            return False, f"{text}, thin mode (12.1 and later)"
+        client = ".".join(map(str, oracledb.clientversion()))
+        need = "Instant Client 11.2" if self.version < 11 else "Instant Client 11.2 to 19"
+        return self.version < 11, f"{text}, Oracle Client {client}. Oracle {self.version} needs {need}" + (
+            ": this version has not been tested here" if self.version < 11 else "")
+
+    def update_rights(self, tables: Sequence[Table]) -> tuple[int | None, int]:
+        if self.config.sysdba or self._has_privilege("UPDATE ANY TABLE"):
+            return len(tables), 0
+        user = self.default_schema()
+        granted = {(r[0], r[1]) for r in self.query(
+            "SELECT table_schema, table_name FROM all_tab_privs WHERE privilege = 'UPDATE'")}
+        can = sum(t.schema == user or (t.schema, t.name) in granted for t in tables)
+        return can, len(tables) - can
+
+    def table_facts(self, schemas: Sequence[str] | None = None) -> dict:
+        # blocks are from the last statistics: dba_segments needs more rights than most accounts have
+        return {(s, t): (int(blocks) * 8192 if blocks else None, str(seen)[:16] if seen else "")
+                for s, t, blocks, seen in self.query(
+                    "SELECT owner, table_name, blocks, last_analyzed FROM all_tables")}
+
+    def views(self, schemas: Sequence[str] | None = None) -> list[tuple[str, str, str]]:
+        where, params = self._owner_scope("owner", schemas)
+        rows = self.query(f"SELECT owner, view_name, 'view' FROM all_views WHERE {where} ORDER BY 1, 2", params)
+        rows += self.query(f"SELECT owner, mview_name, 'materialized view' FROM all_mviews WHERE {where} ORDER BY 1, 2",
+                           params)
+        return rows
+
+    def _index_rows(self, table: Table) -> list[tuple]:
+        return self.query(
+            "SELECT i.index_name, CASE i.uniqueness WHEN 'UNIQUE' THEN 1 ELSE 0 END, c.column_name "
+            "FROM all_indexes i JOIN all_ind_columns c ON c.index_owner = i.owner AND c.index_name = i.index_name "
+            f"WHERE i.table_owner = {PH} AND i.table_name = {PH} ORDER BY i.index_name, c.column_position",
+            (table.schema, table.name))
 
     def identity(self) -> Identity:
         unknown: list[str] = []

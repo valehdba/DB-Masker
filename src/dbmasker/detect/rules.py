@@ -23,13 +23,16 @@ class Category:
 
     @property
     def sensitivity(self) -> str:
-        return "critical" if self.id in _CRITICAL else "high" if self.id in _HIGH else "normal"
+        return LEVELS.get(self.id, "normal")
 
 
 _CRITICAL = {"password", "credit_card", "cvv", "iban", "bank_account", "ssn", "tckn", "national_id", "passport",
              "health"}
 _HIGH = {"email", "phone", "full_name", "birth_date", "address", "tax_id", "document", "free_text", "imsi", "iccid",
          "imei", "imeisv", "eid", "coordinates", "cell", "customer_key", "ambiguous_pin"}
+#: How bad a leak would be. Custom rules add themselves.
+LEVELS = {**dict.fromkeys(("city", "postal_code", "username", "mac"), "low"), **dict.fromkeys(_HIGH, "high"),
+          **dict.fromkeys(_CRITICAL, "critical")}
 
 
 def _t(*tokens: str) -> str:
@@ -176,7 +179,8 @@ CATEGORIES: list[Category] = [
     ),
     Category(
         "license_plate", "Vehicle / driver licence",
-        _t("license_plate", "plate_number", "car_number", "vin", "driver_license", "driving_license"),
+        _t("license_plate", "plate_number", "car_number", "vin", "driver_license", "driving_license",
+           "dovlet_nomre_nisani", "avtomobil_nomresi", "qeydiyyat_nisani"),
         "format_preserving", "Identifier: keep format only.",
     ),
     Category(
@@ -220,7 +224,8 @@ TELECOM: list[Category] = [
              "format_preserving", "Reveals location together with a subscriber. Usually also a technical key: decide "
              "for all related tables together.", kinds=_NUMTEXT),
     Category("customer_key", "Customer or contract key",
-             _t("customer_id", "cust_id", "custcode", "cust_code", "co_id", "contract_id", "contract_no"),
+             _t("customer_id", "cust_id", "custcode", "cust_code", "co_id", "contract_id", "contract_no",
+                "subscriber_id", "subs_id"),
              "format_preserving", "A technical key may be referenced without a foreign key: review the logical "
              "relationships first, then mask every member of the group together, or exclude it with a reason.",
              kinds=_NUMTEXT),

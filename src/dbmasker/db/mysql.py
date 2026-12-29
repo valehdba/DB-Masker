@@ -53,6 +53,8 @@ class MySQLAdapter(Adapter):
             if c.tls == "require":
                 context.check_hostname = False
                 context.verify_mode = ssl.CERT_NONE
+            if c.client_cert:
+                context.load_cert_chain(c.client_cert, c.client_key or None)
             kwargs["ssl"] = context
         self.conn = pymysql.connect(**kwargs)
         self._temp_for = None
@@ -76,6 +78,41 @@ class MySQLAdapter(Adapter):
             can_create_table=can_create and bool(database),
             notes=[] if database else ["No database selected: enter one to enable crash-safe checkpoints."],
         )
+
+    _facts = (("character set", "SELECT @@character_set_database"),
+              ("ssl", "SELECT VARIABLE_VALUE FROM performance_schema.session_status "
+                      "WHERE VARIABLE_NAME = 'Ssl_cipher'"),
+              ("open mode", "SELECT IF(@@read_only, 'read only', 'read write')"))
+
+    def compatibility(self) -> tuple[bool, str]:
+        version = str(self.conn.server_version)
+        tested = version.startswith("8.") and "maria" not in version.lower()
+        return not tested, f"PyMySQL {pymysql.__version__}, server {version}" + (
+            "" if tested else ": outside of the tested versions (8.0 and 8.4)")
+
+    def update_rights(self, tables: Sequence[Table]) -> tuple[int | None, int]:
+        grants = [r[0].upper().replace("`", "") for r in self.query("SHOW GRANTS")]
+        wide = [g for g in grants if g.startswith("GRANT ALL PRIVILEGES") or " UPDATE" in g.split(" ON ")[0]]
+        scopes = {g.split(" ON ")[1].split(" TO ")[0].strip() for g in wide if " ON " in g}
+        can = sum(bool({"*.*", f"{t.schema}.*".upper(), f"{t.schema}.{t.name}".upper()} & scopes) for t in tables)
+        return can, len(tables) - can
+
+    def table_facts(self, schemas: Sequence[str] | None = None) -> dict:
+        return {(s, t): (int(size) if size is not None else None, str(seen)[:16] if seen else "")
+                for s, t, size, seen in self.query(
+            "SELECT table_schema, table_name, data_length + index_length, update_time FROM information_schema.tables "
+            "WHERE table_type = 'BASE TABLE' AND table_schema NOT IN "
+            "('mysql', 'sys', 'information_schema', 'performance_schema')")}
+
+    def views(self, schemas: Sequence[str] | None = None) -> list[tuple[str, str, str]]:
+        rows = self.query("SELECT table_schema, table_name, 'view' FROM information_schema.views WHERE table_schema "
+                          "NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema') ORDER BY 1, 2")
+        return [r for r in rows if not schemas or r[0] in schemas]
+
+    def _index_rows(self, table: Table) -> list[tuple]:
+        return self.query("SELECT index_name, non_unique = 0, column_name FROM information_schema.statistics "
+                          f"WHERE table_schema = {PH} AND table_name = {PH} ORDER BY index_name, seq_in_index",
+                          (table.schema, table.name))
 
     def identity(self) -> Identity:
         unknown: list[str] = []

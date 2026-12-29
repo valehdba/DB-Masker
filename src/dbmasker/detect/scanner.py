@@ -13,7 +13,7 @@ from typing import Any
 
 from dbmasker.db.base import CHECKPOINT_TABLE, Adapter
 from dbmasker.db.checks import BLOCK, UNKNOWN
-from dbmasker.detect import az_telecom
+from dbmasker.detect import az_telecom, custom
 from dbmasker.detect import coverage as cov
 from dbmasker.detect import validators as v
 from dbmasker.detect.coverage import ColumnCoverage, Manifest, TableCoverage, table_fingerprint
@@ -27,6 +27,7 @@ log = logging.getLogger("dbmasker.scan")
 
 SCANNABLE = ("string", "int", "decimal", "date", "datetime", "json", "xml")
 MODES = ("quick", "spread")
+TEXT = "@text"  # deep inspection of every text and document column
 PROFILES = {"": "General", az_telecom.ID: "Azerbaijan telecom"}
 MAX_VALUE_CHARS = 2000  # for judging whole values; text inside them is searched beyond it
 #: Above this, looking for the few filled rows of an all-NULL column could read too much.
@@ -171,10 +172,15 @@ def analyze_document(
 
 def analyze_column(
     table: Table, column: Column, values: Sequence[Any], profile: str = "", any_hit: bool = False,
+    rule_set: custom.RuleSet | None = None,
 ) -> Finding | None:
     whole = [plain_text(x).strip() for x in values if x is not None]
     whole = [t for t in whole if t]
     texts = [t[:MAX_VALUE_CHARS] for t in whole]
+    if rule_set is not None:
+        found = custom.match(rule_set, table, column, texts)
+        if found:
+            return found
     if profile == az_telecom.ID:
         decided, found = az_telecom.analyze(table, column, texts)
         if decided:
@@ -241,12 +247,12 @@ def analyze_column(
 
 
 def _judge(table: Table, column: Column, values: Sequence[Any], profile: str, limits: Limits,
-           notes: list[str], any_hit: bool = False) -> Finding | None:
+           notes: list[str], any_hit: bool = False, rule_set: custom.RuleSet | None = None) -> Finding | None:
     is_document, finding = False, None
     if column.kind in ("string", "json", "xml"):
         is_document, finding = analyze_document(table, column, values, profile, limits, notes, any_hit)
     if not is_document and column.kind not in ("json", "xml"):
-        finding = analyze_column(table, column, values, profile, any_hit)
+        finding = analyze_column(table, column, values, profile, any_hit, rule_set)
     return finding
 
 
@@ -270,15 +276,21 @@ def _merge(old: Finding | None, new: Finding | None) -> Finding | None:
 class _Scan:
     def __init__(self, adapter: Adapter, result: ScanResult, sample: int, mode: str, profile: str,
                  deep: set[str], excluded: dict[tuple[str, str, str], str],
-                 cancel: threading.Event | None) -> None:
+                 cancel: threading.Event | None, kinds: set[str], rule_set: custom.RuleSet) -> None:
+        self.kinds, self.rule_set = kinds, rule_set
         self.adapter, self.result, self.sample, self.mode = adapter, result, sample, mode
         self.profile, self.deep, self.excluded = profile, deep, excluded
         self.cancel = cancel or threading.Event()
 
     def is_deep(self, table: Table, column: Column) -> bool:
-        return bool({"*", table.full_name, f"{table.full_name}.{column.name}"} & self.deep)
+        wanted = {"*", table.full_name, f"{table.full_name}.{column.name}"}
+        if column.kind in ("string", "json", "xml"):
+            wanted.add(TEXT)
+        return bool(wanted & self.deep)
 
     def scannable(self, column: Column) -> bool:
+        if self.kinds and column.kind not in self.kinds:
+            return False
         return not column.generated and (column.kind in SCANNABLE or bool(self.profile) and column.kind == "float")
 
     def _read(self, table: Table, columns: list[Column]) -> tuple[list[tuple], str]:
@@ -403,7 +415,7 @@ class _Scan:
                         state["values"] += len(filled)
                         state["longest"] = max(state["longest"], *(len(str(x)) for x in filled))
                         state["finding"] = _merge(state["finding"], _judge(
-                            table, column, filled, self.profile, DEEP, state["notes"], any_hit=True))
+                            table, column, filled, self.profile, DEEP, state["notes"], any_hit=True, rule_set=self.rule_set))
         except Exception as exc:
             log.warning("deep inspection of %s failed: %s", table.full_name, safe_error(exc))
             self._recover(exc)
@@ -424,16 +436,21 @@ class _Scan:
             return state(cov.EXCLUDED, reason)
         if column.generated:
             return state(cov.GENERATED, "filled by the server")
+        if self.kinds and column.kind in SCANNABLE and column.kind not in self.kinds:
+            return state(cov.LEFT_OUT, "this column type was left out of the scan")
         if not self.scannable(column):
             if column.kind in ("bool", "uuid", "float"):
                 return state(cov.IRRELEVANT)
             return state(cov.EMPTY if entry.status == cov.EMPTY else cov.UNSUPPORTED)
         found = [x for x in values[column.name] if x is not None]
         notes: list[str] = []
-        finding = _judge(table, column, found, self.profile, QUICK, notes)
+        finding = _judge(table, column, found, self.profile, QUICK, notes, rule_set=self.rule_set)
         inspected = deep.get(column.name)
         if inspected is not None:
             finding, notes = _merge(finding, inspected["finding"]), list(inspected["notes"])
+        if finding is not None and finding.category in self.rule_set.disabled:
+            notes.append(f"matches the disabled rule '{finding.category}'")
+            finding = None
         if finding is not None:
             self.result.findings.append(finding)
         if entry.status == cov.METADATA:
@@ -466,7 +483,11 @@ def scan(
     deep: Iterable[str] = (),
     inventory: Iterable[str] = (),
     exclusions: Iterable[dict[str, str]] = (),
+    tables: Iterable[str] = (),
+    kinds: Iterable[str] = (),
+    rule_set: custom.RuleSet | None = None,
 ) -> ScanResult:
+    """``tables`` narrows the scope to some tables, ``kinds`` to some column types."""
     if profile not in PROFILES:
         raise InputError(f"unknown discovery profile '{profile}'")
     if mode not in MODES:
@@ -475,11 +496,18 @@ def scan(
     for entry in exclusions:
         if not str(entry.get("reason", "")).strip():
             raise InputError(f"the exclusion of {entry.get('schema')}.{entry.get('table')} needs a reason")
+    rule_set = rule_set if rule_set is not None else custom.load()
     result = ScanResult(tables=adapter.list_tables(schemas))
+    chosen = sorted(set(tables))
+    if chosen:
+        inventory = [*inventory, *chosen]
+        wanted = {name.casefold() for name in chosen}
+        result.tables = [t for t in result.tables if t.full_name.casefold() in wanted]
     inventory = sorted(set(inventory))
     manifest = result.manifest = cov.new_manifest(
         scan_id=secrets.token_hex(8), schemas=sorted(schemas or []), inventory=inventory, profile=profile,
-        mode=mode if sample_size > 0 else cov.METADATA, sample=sample_size)
+        mode=mode if sample_size > 0 else cov.METADATA, sample=sample_size, only_tables=chosen,
+        custom_rules=sum(r.enabled for r in rule_set.rules), disabled_rules=sorted(rule_set.disabled))
     identify = getattr(adapter, "identity", None)
     if identify is not None:
         try:
@@ -499,6 +527,8 @@ def scan(
     except Exception as exc:
         manifest.problems.append(f"tables without SELECT privilege could not be listed: {safe_error(exc)}")
         adapter.rollback()
+    if chosen:
+        denied = [(s, n) for s, n in denied if f"{s}.{n}".casefold() in wanted]
     for schema, name in denied:
         manifest.tables.append(TableCoverage(schema, name, "denied", detail="no SELECT privilege"))
         result.errors.append(f"{schema}.{name}: no SELECT privilege")
@@ -515,7 +545,8 @@ def scan(
                 schema, table_name, "missing", detail="in the inventory but not visible: unknown whether it exists"))
 
     excluded = {(e.get("schema", ""), e.get("table", ""), e.get("column", "")): e["reason"] for e in exclusions}
-    work = _Scan(adapter, result, sample_size, mode, profile, set(deep), excluded, cancel)
+    work = _Scan(adapter, result, sample_size, mode, profile, set(deep), excluded, cancel,
+                 set(kinds), rule_set)
     total = len(result.tables)
     for index, table in enumerate(result.tables):
         if cancel is not None and cancel.is_set():
@@ -530,8 +561,31 @@ def scan(
         result.cancelled = manifest.cancelled = True
     if progress:
         progress(total, total, "")
+    _finish(result)
+    return result
+
+
+def merge(old: ScanResult, new: ScanResult) -> ScanResult:
+    """Put a repeated scan of some tables in the place of their earlier results."""
+    again = {(t.schema, t.table) for t in new.manifest.tables}
+    merged = ScanResult(
+        findings=[f for f in old.findings if (f.schema, f.table) not in again] + new.findings,
+        tables=[t for t in old.tables if (t.schema, t.name) not in again] + new.tables, cancelled=new.cancelled)
+    manifest = merged.manifest = replace(old.manifest, tables=[
+        *(t for t in old.manifest.tables if (t.schema, t.table) not in again), *new.manifest.tables])
+    manifest.tables.sort(key=lambda t: (t.schema, t.table))
+    manifest.cancelled = any(t.status == cov.CANCELLED for t in manifest.tables)
+    if manifest.identity != new.manifest.identity:
+        raise InputError("the repeated scan was answered by another database")
+    merged.errors = [f"{t.schema}.{t.table}: {t.detail or t.status}" for t in manifest.tables
+                     if t.status in (cov.FAILED, "rows hidden", "denied")]
+    merged.scanned_tables = manifest.readable
+    _finish(merged)
+    return merged
+
+
+def _finish(result: ScanResult) -> None:
     result.findings.sort(key=lambda f: (-f.score, f.schema, f.table, f.column))
-    manifest.candidates = [
+    result.manifest.candidates = [
         {k: getattr(f, k) for k in ("schema", "table", "column", "category", "confidence", "sensitivity", "action",
                                     "reasons", "matches", "examined")} for f in result.findings]
-    return result

@@ -46,6 +46,8 @@ class PostgresAdapter(Adapter):
             kwargs["sslmode"] = "verify-full"
             if c.ca_file:
                 kwargs["sslrootcert"] = c.ca_file
+        if c.client_cert:
+            kwargs.update(sslcert=c.client_cert, sslkey=c.client_key)
         self.conn = psycopg.connect(**{k: v for k, v in kwargs.items() if v not in ("", None)})
         self._temp_for = None
 
@@ -87,6 +89,40 @@ class PostgresAdapter(Adapter):
             {"address": row[3], "port": row[4]}, "replica" if row[5] else "primary", row[6] == "off",
             version=row[7],
         )
+
+    _facts = (("character set", "SELECT current_setting('server_encoding')"),
+              ("ssl", "SELECT ssl::text FROM pg_stat_ssl WHERE pid = pg_backend_pid()"),
+              ("open mode", "SELECT CASE WHEN pg_is_in_recovery() THEN 'recovery' ELSE 'read write' END"))
+
+    def compatibility(self) -> tuple[bool, str]:
+        major = self.conn.info.server_version // 10000
+        return major < 14, f"psycopg {psycopg.__version__}, PostgreSQL {major}" + (
+            ": older than the tested versions (14 and later)" if major < 14 else "")
+
+    def update_rights(self, tables: Sequence[Table]) -> tuple[int | None, int]:
+        rows = self.query(f"SELECT has_table_privilege(x::regclass, 'UPDATE') FROM unnest({PH}::text[]) x",
+                          ([self.qualified(t.schema, t.name) for t in tables],))
+        can = sum(bool(r[0]) for r in rows)
+        return can, len(rows) - can
+
+    def table_facts(self, schemas: Sequence[str] | None = None) -> dict:
+        return {(s, t): (size, str(seen)[:16] if seen else "") for s, t, size, seen in self.query(
+            "SELECT schemaname, relname, pg_total_relation_size(relid), GREATEST(last_analyze, last_autoanalyze) "
+            "FROM pg_stat_user_tables")}
+
+    def views(self, schemas: Sequence[str] | None = None) -> list[tuple[str, str, str]]:
+        rows = self.query(
+            "SELECT n.nspname, c.relname, CASE c.relkind WHEN 'v' THEN 'view' ELSE 'materialized view' END "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('v', 'm') "
+            "AND n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema' ORDER BY 1, 2")
+        return [r for r in rows if not schemas or r[0] in schemas]
+
+    def _index_rows(self, table: Table) -> list[tuple]:
+        return self.query(
+            "SELECT i.relname, x.indisunique, a.attname FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid "
+            "CROSS JOIN LATERAL unnest(x.indkey) WITH ORDINALITY k(n, pos) "
+            "LEFT JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = k.n AND k.n > 0 "
+            f"WHERE x.indrelid = {PH}::regclass ORDER BY 1, k.pos", (self.qualified(table.schema, table.name),))
 
     def denied_tables(self, schemas: Sequence[str] | None = None) -> list[tuple[str, str]]:
         where, params = "", []

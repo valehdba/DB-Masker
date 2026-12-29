@@ -132,7 +132,8 @@ def revalidate(adapter: Adapter, plan: MaskPlan, passphrase: str = "", exclusion
         scope = sorted({t.schema for t in plan.tables})
     result = scan(adapter, scope or None, sample or 200, progress, cancel, profile=old.get("profile", ""),
                   mode=old.get("mode") if old.get("mode") in ("quick", "spread") else "spread", deep=deep,
-                  inventory=old.get("inventory") or [], exclusions=merged.values())
+                  inventory=old.get("inventory") or [], exclusions=merged.values(),
+                  tables=old.get("only_tables") or [])
     fresh = MaskPlan(MaskPlan.from_dict(plan.to_dict()).tables,
                      manifest=json.loads(json.dumps(result.manifest.to_dict())), exclusions=list(merged.values()))
     return seal(fresh, passphrase)
@@ -157,6 +158,9 @@ def check_evidence(plan: MaskPlan, identity: Identity, target: Target | None, ta
                                       "revalidate it here"))
     scanned = {(t["schema"], t["table"]): t for t in plan.manifest.get("tables", [])}
     present = {(t.schema, t.name): t for t in tables}
+    only = {name.casefold() for name in plan.manifest.get("only_tables") or []}
+    if only:  # the scope was a list of tables: others were never part of it
+        present = {k: t for k, t in present.items() if t.full_name.casefold() in only}
     for key, entry in scanned.items():
         if not entry.get("fingerprint"):
             continue

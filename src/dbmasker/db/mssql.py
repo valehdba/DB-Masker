@@ -81,6 +81,41 @@ class MSSQLAdapter(Adapter):
             privilege_label=label, can_create_table=row[5] == 1, notes=notes,
         )
 
+    _facts = (("character set", "SELECT CAST(DATABASEPROPERTYEX(DB_NAME(), 'Collation') AS nvarchar(128))"),
+              ("edition", "SELECT CAST(SERVERPROPERTY('Edition') AS nvarchar(128))"),
+              ("instance", "SELECT CAST(COALESCE(SERVERPROPERTY('InstanceName'), 'default') AS nvarchar(128))"),
+              ("open mode", "SELECT CAST(DATABASEPROPERTYEX(DB_NAME(), 'Updateability') AS nvarchar(60))"))
+
+    def compatibility(self) -> tuple[bool, str]:
+        major = int(self.query("SELECT CAST(SERVERPROPERTY('ProductMajorVersion') AS int)")[0][0] or 0)
+        return major < 14, f"pymssql {pymssql.__version__}, server version {major}" + (
+            ": older than the tested versions (2017 and later)" if major < 14 else "")
+
+    def update_rights(self, tables: Sequence[Table]) -> tuple[int | None, int]:
+        can = sum(self.query(f"SELECT HAS_PERMS_BY_NAME({PH}, 'OBJECT', 'UPDATE') AS p",
+                             (self.qualified(t.schema, t.name),))[0][0] == 1 for t in tables)
+        return can, len(tables) - can
+
+    def table_facts(self, schemas: Sequence[str] | None = None) -> dict:
+        return {(s, t): (int(size) if size is not None else None, str(seen)[:16] if seen else "")
+                for s, t, size, seen in self.query(
+            "SELECT s.name, t.name, (SELECT SUM(a.total_pages) * 8192 FROM sys.partitions p "
+            "JOIN sys.allocation_units a ON a.container_id = p.partition_id WHERE p.object_id = t.object_id) AS size, "
+            "(SELECT MAX(STATS_DATE(i.object_id, i.stats_id)) FROM sys.stats i WHERE i.object_id = t.object_id) AS seen "
+            "FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id")}
+
+    def views(self, schemas: Sequence[str] | None = None) -> list[tuple[str, str, str]]:
+        rows = self.query("SELECT s.name, v.name, 'view' AS kind FROM sys.views v JOIN sys.schemas s "
+                          "ON s.schema_id = v.schema_id WHERE v.is_ms_shipped = 0 ORDER BY s.name, v.name")
+        return [r for r in rows if not schemas or r[0] in schemas]
+
+    def _index_rows(self, table: Table) -> list[tuple]:
+        return self.query(
+            "SELECT i.name AS index_name, i.is_unique, c.name AS column_name FROM sys.indexes i JOIN sys.index_columns k "
+            "ON k.object_id = i.object_id AND k.index_id = i.index_id JOIN sys.columns c ON c.object_id = k.object_id "
+            f"AND c.column_id = k.column_id WHERE i.object_id = OBJECT_ID({PH}) AND i.name IS NOT NULL "
+            "ORDER BY i.name, k.key_ordinal", (self.qualified(table.schema, table.name),))
+
     def identity(self) -> Identity:
         row = self.query(
             "SELECT CAST(@@SERVERNAME AS nvarchar(256)), CAST(SERVERPROPERTY('MachineName') AS nvarchar(256)), "
