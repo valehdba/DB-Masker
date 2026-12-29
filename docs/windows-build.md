@@ -22,6 +22,21 @@ Get-FileHash dist\*.exe -Algorithm SHA256
 The build stops when the application, the icons or a translation catalog are missing. Regenerate them with
 `python tools/build_icon.py` and `python tools/translations.py build`.
 
+## Publisher name and signing
+
+The author in the file properties is `__author__` in `src/dbmasker/__init__.py`. The publisher in the "Windows protected
+your PC" and administrator prompts is something else: Windows takes it only from a code signing certificate. Without one
+it says "Unknown publisher", whatever the file properties say.
+
+| Certificate | Shown as publisher | Where |
+|---|---|---|
+| issued by the company's own CA (for example AD CS) | name in the certificate | PCs that trust that CA, usually all domain PCs |
+| OV or EV from a public CA, in the name of the company | the verified company name | every PC; SmartScreen may still warn until the file is known |
+
+`release.yml` signs both files when the repository secrets `SIGN_PFX_BASE64` and `SIGN_PFX_PASSWORD` exist. Public CAs
+keep the key on a token or in a cloud service instead of a PFX file: sign with their tool, then recreate `SHA256SUMS.txt`.
+`packaging/sign.ps1` signs by hand. Never commit the certificate.
+
 ## What CI checks with the finished files
 
 Start without a console window, all drivers, refusal of an unapproved database (exit code 6), approval, scan and

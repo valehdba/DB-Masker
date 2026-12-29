@@ -343,3 +343,19 @@ def test_every_report_is_written_in_every_format(kind, tmp_path):
     sheets = [n for n in zipfile.ZipFile(tmp_path / "r.xlsx").namelist() if "sheet" in n]
     assert sheets and not any(b"<f>" in zipfile.ZipFile(tmp_path / "r.xlsx").read(n) for n in sheets)
     assert (tmp_path / "r.pdf").read_bytes().startswith(b"%PDF")
+
+
+def test_icon_and_author():
+    """The executable's icon has every size Windows asks for, and the build finds the author."""
+    import re
+    import struct
+    from pathlib import Path
+
+    from dbmasker import __author__
+
+    root = Path(__file__).resolve().parent.parent
+    data = (root / "packaging" / "dbmasker.ico").read_bytes()
+    count = struct.unpack("<HHH", data[:6])[2]
+    assert [data[6 + 16 * n] or 256 for n in range(count)] == [16, 24, 32, 48, 64, 128, 256]
+    source = (root / "src" / "dbmasker" / "__init__.py").read_text(encoding="utf-8")
+    assert re.search('__author__ = "([^"]+)"', source)[1] == __author__

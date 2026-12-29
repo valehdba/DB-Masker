@@ -6,9 +6,9 @@ import platform
 from importlib import metadata
 
 import PySide6
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPlainTextEdit, QTabWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPlainTextEdit, QTabWidget, QVBoxLayout
 
-from dbmasker import __version__
+from dbmasker import __author__, __version__
 from dbmasker.gui.common import AppState, Page
 from dbmasker.gui.components.basics import Panel, form_layout, label
 from dbmasker.gui.design.icons import FOLDER, app_icon
@@ -25,7 +25,12 @@ class AboutPage(Page):
         picture = QLabel()
         picture.setPixmap(app_icon().pixmap(64, 64))
         top.addWidget(picture)
-        top.addWidget(label(f"DB Masker {__version__}", "title"), 1)
+        names = QVBoxLayout()
+        names.addStretch()
+        names.addWidget(label(f"DB Masker {__version__}", "title"))
+        names.addWidget(label(f"{tr('Author')}: {__author__}", "muted"))
+        names.addStretch()
+        top.addLayout(names, 1)
         panel.body.addLayout(top)
         panel.body.addWidget(label(tr("Finds sensitive data in Oracle, PostgreSQL, SQL Server and MySQL, and masks it in "
                                       "isolated copies."), "muted", wrap=True))

@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_call:
+    secrets:
+      SIGN_PFX_BASE64:
+        required: false
+      SIGN_PFX_PASSWORD:
+        required: false
 
 permissions:
   contents: read
@@ -82,6 +87,34 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: pytest -q -ra tests/test_masking.py tests/test_critical.py tests/test_gui.py
       - run: pyinstaller --noconfirm packaging/dbmasker.spec
+      - name: Sign the executables
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          SIGN_PFX_BASE64: ${{ secrets.SIGN_PFX_BASE64 }}
+          SIGN_PFX_PASSWORD: ${{ secrets.SIGN_PFX_PASSWORD }}
+        run: |
+          if ($env:SIGN_PFX_BASE64) { packaging\sign.ps1 dist\DBMasker.exe dist\dbmasker-cli.exe }
+          else { Write-Output "::warning::No signing certificate is configured: Windows will show an unknown publisher" }
+      - name: Icon and author are in the executables, and signing works
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          foreach ($file in "DBMasker.exe", "dbmasker-cli.exe") {
+            $path = (Resolve-Path "dist\$file").Path
+            $info = (Get-Item $path).VersionInfo
+            Write-Output "$file | $($info.CompanyName) | $($info.FileDescription) | $($info.FileVersion)"
+            if ($info.CompanyName -ne (python -c "import dbmasker; print(dbmasker.__author__)")) { throw "wrong author" }
+            if (-not [Drawing.Icon]::ExtractAssociatedIcon($path)) { throw "no icon" }
+          }
+          # a throwaway certificate and a copy of the file: only the procedure is tested
+          $test = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=DB Masker signing test" -CertStoreLocation Cert:\CurrentUser\My
+          $env:SIGN_PFX_PASSWORD = [guid]::NewGuid().ToString("N")
+          $env:SIGN_PFX_BASE64 = [Convert]::ToBase64String($test.Export("Pfx", $env:SIGN_PFX_PASSWORD))
+          Copy-Item dist\dbmasker-cli.exe "$env:RUNNER_TEMP\signed.exe"
+          packaging\sign.ps1 "$env:RUNNER_TEMP\signed.exe"
+          & "$env:RUNNER_TEMP\signed.exe" selftest
+          if ($LASTEXITCODE -ne 0) { throw "the signed copy does not start" }
       - name: Smoke test the executables
         shell: pwsh
         run: |
