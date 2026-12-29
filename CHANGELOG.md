@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.1.1 (not released)
+## 2.1.1 (2026-12-29)
 - When the check before **Start masking** breaks, for example because the connection is lost, the approval is withdrawn and
   the reason is shown.
 - The buttons of the Execution Center fit in Russian on small windows.
