@@ -59,4 +59,5 @@ def enable(lib_dir: str = "") -> None:
                 oracledb.init_oracle_client(lib_dir=lib_dir or None)
         except oracledb.Error as exc:
             reason = str(exc).strip().splitlines()[0]
-            raise ValueError(f"{HELP}\n\nOracle Client could not be loaded: {reason}") from exc
+            raise ValueError(f"{HELP}\n\nOracle Client could not be loaded "
+                             f"from '{lib_dir or 'the system path'}': {reason}") from exc

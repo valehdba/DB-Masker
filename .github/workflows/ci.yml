@@ -90,6 +90,8 @@ jobs:
           Invoke-WebRequest https://download.oracle.com/otn_software/nt/instantclient/1924000/instantclient-basiclite-windows.x64-19.24.0.0.0dbru.zip -OutFile $zip
           New-Item -ItemType Directory "$env:RUNNER_TEMP\icapp" | Out-Null
           Expand-Archive $zip "$env:RUNNER_TEMP\icapp"
+          Get-ChildItem -Recurse "$env:RUNNER_TEMP\icapp" -Filter *.dll |
+            ForEach-Object { "$($_.FullName)  $($_.VersionInfo.FileVersion)" }
           Copy-Item dist\dbmasker-cli.exe "$env:RUNNER_TEMP\icapp"
           & "$env:RUNNER_TEMP\icapp\dbmasker-cli.exe" selftest --oracle-client
           if ($LASTEXITCODE -ne 0) { throw "Oracle Instant Client did not load" }
