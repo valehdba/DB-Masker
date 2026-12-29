@@ -72,7 +72,7 @@ class ConnectPage(QWidget):
         self.dsn = QLineEdit()
         self.dsn.setPlaceholderText("optional: host:port/service or (DESCRIPTION=...), overrides host/port")
         self.client_dir = QLineEdit()
-        self.client_dir.setPlaceholderText("optional: Oracle Client folder, only for servers older than 12.1")
+        self.client_dir.setPlaceholderText("Instant Client folder, for servers older than 12.1 (found automatically if next to the app)")
         self.windows_auth = QCheckBox("Windows authentication (current Windows user)")
         self.windows_auth.toggled.connect(self._toggle_auth)
         self.tls = QComboBox()

@@ -2,39 +2,57 @@
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Iterator, Sequence
 from typing import Any
 
 import oracledb
 
+from dbmasker.db import oracle_client
 from dbmasker.db.base import PH, Adapter, build_tables
 from dbmasker.models import Column, ForeignKeyRef, ServerInfo, Table
 
 oracledb.defaults.fetch_lobs = False
 oracledb.defaults.fetch_decimals = True
 
-_thick_lock = threading.Lock()
-_thick_started = False
-
-
-def _enable_thick(lib_dir: str) -> None:
-    global _thick_started
-    with _thick_lock:
-        if not _thick_started:
-            oracledb.init_oracle_client(lib_dir=lib_dir)
-            _thick_started = True
+# owners to hide on servers that cannot say which accounts Oracle maintains (before 12.1)
+_LEGACY_SYSTEM = (
+    "ANONYMOUS", "APEX_030200", "APEX_PUBLIC_USER", "APPQOSSYS", "CTXSYS", "DBSNMP", "DIP", "DMSYS",
+    "EXFSYS", "FLOWS_FILES", "MDDATA", "MDSYS", "MGMT_VIEW", "OLAPSYS", "ORACLE_OCM", "ORDDATA",
+    "ORDPLUGINS", "ORDSYS", "OUTLN", "OWBSYS", "SI_INFORMTN_SCHEMA", "SPATIAL_CSW_ADMIN_USR",
+    "SPATIAL_WFS_ADMIN_USR", "SYS", "SYSMAN", "SYSTEM", "TSMSYS", "WKSYS", "WK_TEST", "WKPROXY",
+    "WMSYS", "XDB", "XS$NULL",
+)
 
 
 class OracleAdapter(Adapter):
     engine = "oracle"
     supports_row_id_stream = True
     key_kinds = ("int", "decimal", "string", "date", "datetime", "binary")
+    version = 23  # major server version, read on connect
 
     def connect(self) -> None:
         c = self.config
         if c.oracle_client_dir:
-            _enable_thick(c.oracle_client_dir)
+            oracle_client.enable(c.oracle_client_dir)
+        try:
+            self._connect()
+        except oracledb.Error as exc:
+            code = getattr(exc.args[0] if exc.args else None, "full_code", "")
+            if code == "ORA-03134":
+                raise ValueError(f"{oracle_client.HELP}\n\nThe loaded Oracle Client is too new "
+                                 "for this server.") from exc
+            # the driver reports "server too old" wrapped in a general connection error
+            if "DPY-3010" not in str(exc) or not oracledb.is_thin_mode():
+                raise
+            oracle_client.enable()  # the server is too old for the built-in driver
+            self._connect()
+        self.version = int(str(self.conn.version).split(".")[0])
+        self.conn.module = "dbmasker"
+        # ORDER BY and ">" must use the same rules, or keyset paging over text keys skips rows.
+        self.execute("ALTER SESSION SET NLS_SORT = BINARY NLS_COMP = BINARY")
+
+    def _connect(self) -> None:
+        c = self.config
         dsn = c.dsn
         if not dsn:
             protocol = "tcps://" if c.tls in ("require", "verify") else ""
@@ -42,19 +60,17 @@ class OracleAdapter(Adapter):
         kwargs: dict[str, Any] = {"user": c.user, "password": c.password, "dsn": dsn}
         if c.sysdba:
             kwargs["mode"] = oracledb.AUTH_MODE_SYSDBA
-        if not c.oracle_client_dir:
+        if oracledb.is_thin_mode():
             kwargs["tcp_connect_timeout"] = c.connect_timeout
             if c.tls == "require":
                 kwargs["ssl_server_dn_match"] = False
         self.conn = oracledb.connect(**kwargs)
-        self.conn.module = "dbmasker"
-        # ORDER BY and ">" must use the same rules, or keyset paging over text keys skips rows.
-        self.execute("ALTER SESSION SET NLS_SORT = BINARY NLS_COMP = BINARY")
 
     def set_lock_timeout(self, seconds: int) -> None:
         # Only DDL waits can be bounded. The driver's call_timeout is deliberately not used:
         # in thin mode it drops the connection while large CLOB batches are being sent.
-        self.execute(f"ALTER SESSION SET ddl_lock_timeout = {int(seconds)}")
+        if self.version >= 11:
+            self.execute(f"ALTER SESSION SET ddl_lock_timeout = {int(seconds)}")
 
     def _render(self, sql: str, has_params: bool) -> str:
         parts = sql.split(PH)
@@ -141,7 +157,11 @@ class OracleAdapter(Adapter):
         )
 
     def _owner_scope(self, column: str, schemas: Sequence[str] | None) -> tuple[str, list[Any]]:
-        sql = f"{column} IN (SELECT username FROM all_users WHERE oracle_maintained = 'N')"
+        if self.version >= 12:
+            sql = f"{column} IN (SELECT username FROM all_users WHERE oracle_maintained = 'N')"
+        else:
+            names = ", ".join(f"'{name}'" for name in _LEGACY_SYSTEM)
+            sql = f"{column} NOT IN ({names})"
         if not schemas:
             return sql, []
         return sql + f" AND {column} IN ({', '.join(PH for _ in schemas)})", list(schemas)
@@ -156,10 +176,12 @@ class OracleAdapter(Adapter):
             f"{scope} AND mv.mview_name IS NULL AND t.nested = 'NO' AND t.secondary = 'N' "
             "AND (t.iot_type IS NULL OR t.iot_type = 'IOT') AND t.table_name NOT LIKE 'BIN$%'"
         )
+        # virtual columns arrived in 11g
+        virtual_column = "c.virtual_column" if self.version >= 11 else "'NO'"
         columns = []
         for row in self.query(
             "SELECT c.owner, c.table_name, c.column_name, c.data_type, c.nullable, c.char_length, "
-            "c.data_length, c.char_used, c.data_precision, c.data_scale, c.virtual_column "
+            f"c.data_length, c.char_used, c.data_precision, c.data_scale, {virtual_column} "
             f"{tables_join} JOIN all_tab_cols c ON c.owner = t.owner AND c.table_name = t.table_name "
             f"AND c.hidden_column = 'NO' WHERE {table_filter} ORDER BY c.owner, c.table_name, c.column_id",
             params,
@@ -258,6 +280,8 @@ class OracleAdapter(Adapter):
         if found is not None and found.kind == "json":
             return f"JSON_SERIALIZE({name} RETURNING CLOB) AS {name}"
         if found is not None and found.kind == "xml":
+            if self.version < 11:
+                return f"XMLTYPE.getClobVal({name}) AS {name}"
             return f"XMLSERIALIZE(CONTENT {name} AS CLOB) AS {name}"
         return name
 
@@ -309,17 +333,17 @@ class OracleAdapter(Adapter):
 
     def sample_rows(self, table: Table, columns: Sequence[str], limit: int) -> list[tuple]:
         select_list = self._select_list(table, columns)
-        return self.query(
-            f"SELECT {select_list} FROM {self.qualified(table.schema, table.name)} "
-            f"FETCH FIRST {int(limit)} ROWS ONLY"
-        )
+        source = self.qualified(table.schema, table.name)
+        first = (f"FETCH FIRST {int(limit)} ROWS ONLY" if self.version >= 12
+                 else f"WHERE ROWNUM <= {int(limit)}")
+        return self.query(f"SELECT {select_list} FROM {source} {first}")
 
     def _limit_sql(self, select_list, source, where, order, limit) -> str:
         where_sql = f" WHERE {where}" if where else ""
-        return (
-            f"SELECT {select_list} FROM {source}{where_sql} ORDER BY {order} "
-            f"FETCH FIRST {int(limit)} ROWS ONLY"
-        )
+        ordered = f"SELECT {select_list} FROM {source}{where_sql} ORDER BY {order}"
+        if self.version >= 12:
+            return f"{ordered} FETCH FIRST {int(limit)} ROWS ONLY"
+        return f"SELECT * FROM ({ordered}) WHERE ROWNUM <= {int(limit)}"
 
     def stream_row_ids(
         self, table: Table, columns: Sequence[str], size: int
@@ -360,7 +384,7 @@ class OracleAdapter(Adapter):
             return True
         return code in {
             "ORA-00054", "ORA-00060", "ORA-03113", "ORA-03114", "ORA-03135", "ORA-12170",
-            "ORA-12541", "ORA-00028", "ORA-01033", "ORA-01089", "ORA-12514", "DPY-6005", "DPY-4011", "DPY-4024", "DPI-1067", "DPI-1080",
+            "ORA-12541", "ORA-00028", "ORA-01033", "ORA-01089", "ORA-12514", "DPY-6005", "DPY-1001", "DPY-4011", "DPY-4024", "DPI-1067", "DPI-1080",
         }
 
     def post_mask_advice(self) -> list[str]:

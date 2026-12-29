@@ -121,9 +121,12 @@ def build(db, name, keyed=True):
 
 
 @pytest.fixture(params=ENGINES)
-def db(request):
+def db(request, monkeypatch):
     database = Db(request.param)
-    yield database
+    with monkeypatch.context() as patch:
+        if request.param == "oracle" and database.adapter.version < 21:  # no native JSON type
+            patch.setitem(TYPES, "oracle", {"x": "XMLTYPE", "txt": "CLOB"})
+        yield database
     database.adapter.rollback()
     for job in JobState.unfinished():
         database.adapter.ensure_checkpoint_table()

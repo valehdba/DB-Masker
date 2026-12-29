@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0
+
+### Fixed
+- Oracle 11g and older could not be used: Instant Client is now found and loaded automatically
+  when the built-in driver reports an unsupported server, and SQL that needed 12c was replaced
+  on older versions.
+- A killed Oracle session in client mode is retried.
+- The Windows executable could not load Instant Client.
+- The Oracle driver is kept below 4.0, which dropped Instant Client older than 19c.
+
 ## 1.3.0
 
 ### Added

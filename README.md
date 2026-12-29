@@ -142,8 +142,25 @@ steps for your engine when a job finishes. Then scan again and test the applicat
 - Oracle: waits on rows locked by another session are not time limited. Mask an idle copy.
 - SQL Server: Windows authentication is implemented but not tested; certificate verification is
   not available (encryption can be required).
-- Tested against PostgreSQL 14 and 17, MySQL 8.0, SQL Server 2022 and Oracle 23ai Free.
-  MariaDB and older Oracle or SQL Server releases are not tested.
+- Tested against PostgreSQL 14 and 17, MySQL 8.0, SQL Server 2022, Oracle 11.2 XE, 18c XE and 23ai Free.
+  MariaDB and older SQL Server releases are not tested.
+
+## Oracle versions
+
+| Server | What you need |
+|---|---|
+| 12.1 and newer | nothing: the built-in driver is used |
+| 11.2 | Oracle Instant Client 19 (64-bit, Basic or Basic Light) |
+| 9.2, 10g | Oracle Instant Client 11.2 (64-bit) |
+
+Download the client from oracle.com and unzip it into a folder named `instantclient...` next to
+`DBMasker.exe`; it is found automatically. Or point **Client directory** (`--oracle-client-dir`,
+or the `DBMASKER_ORACLE_CLIENT` variable) at it. Restart the application after adding it.
+On Linux the folder must also be in `LD_LIBRARY_PATH`. Instant Client 19 needs the Microsoft
+Visual C++ 2017 runtime, and 11.2 needs the 2005 SP1 runtime.
+
+Tested: 11.2 XE (through Instant Client 19), 18c XE and 23ai Free. **9i, 10g, 12c, 19c and 21c
+have not been tested.**
 
 ## JSON and XML
 
