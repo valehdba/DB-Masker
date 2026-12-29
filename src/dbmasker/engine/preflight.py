@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from dbmasker.db.base import TEMP_KEY_COLUMN, Adapter
+from dbmasker.engine.split import table_of
 from dbmasker.masking.methods import METHODS, Masker, MaskingError
 from dbmasker.models import JobOptions, MaskPlan, Table, TablePlan
 
@@ -148,8 +149,10 @@ def preflight(
         adapter.rollback()
         pending = []
     planned = {t.full_name for t in plan.tables}
-    for other_job, table_name, state in pending:
-        if other_job != job_id and table_name in planned and '"done": false' in state:
+    unfinished = sorted({(table_of(name), other) for other, name, state in pending
+                         if other != job_id and '"done": false' in state})
+    for table_name, other_job in unfinished:
+        if table_name in planned:
             issues.append(Issue("error", table_name,
                                 f"unfinished job {other_job} exists: resume it or discard it first"))
     for table_plan in plan.tables:

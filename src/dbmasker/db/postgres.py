@@ -20,9 +20,17 @@ _KINDS = {
 _INT_MAX = {"int2": 2**15 - 1, "int4": 2**31 - 1, "int8": 2**63 - 1}
 
 
+_TEMP = "pg_temp.dbmasker_batch"
+
+
 class PostgresAdapter(Adapter):
     engine = "postgresql"
     supports_row_id_stream = True
+
+    def __init__(self, config):
+        super().__init__(config)
+        self._temp_for: tuple | None = None
+        self._temp_allowed: bool | None = None
 
     def connect(self) -> None:
         c = self.config
@@ -38,6 +46,11 @@ class PostgresAdapter(Adapter):
             if c.ca_file:
                 kwargs["sslrootcert"] = c.ca_file
         self.conn = psycopg.connect(**{k: v for k, v in kwargs.items() if v not in ("", None)})
+        self._temp_for = None
+
+    def rollback(self) -> None:
+        super().rollback()
+        self._temp_for = None  # a rollback may also undo creation of the temporary table
 
     def set_lock_timeout(self, seconds: int) -> None:
         self.execute(f"SET lock_timeout = {int(seconds) * 1000}")
@@ -233,6 +246,36 @@ class PostgresAdapter(Adapter):
         cols = ", ".join(self.quote(c) for c in key_cols)
         marks = ", ".join(PH for _ in key_cols)
         return f"({cols}) > ({marks})", list(last_key)
+
+    def _upto_clause(self, table, key_cols, bound) -> tuple[str, list[Any]]:
+        cols = ", ".join(self.quote(c) for c in key_cols)
+        return f"({cols}) <= ({', '.join(PH for _ in key_cols)})", list(bound)
+
+    def update_batch(self, table, key_cols, columns, rows) -> None:
+        """COPY into a temporary table and update from it; row by row without the TEMP privilege."""
+        if not rows:
+            return
+        if self._temp_allowed is None:
+            self._temp_allowed = bool(
+                self.query("SELECT has_database_privilege(current_database(), 'TEMP')")[0][0]
+            )
+        if not self._temp_allowed:
+            super().update_batch(table, key_cols, columns, rows)
+            return
+        target = self.qualified(table.schema, table.name)
+        names = ", ".join(self.quote(c) for c in [*key_cols, *columns])
+        signature = (table.schema, table.name, tuple(key_cols), tuple(columns))
+        if self._temp_for != signature:
+            self.execute(f"DROP TABLE IF EXISTS {_TEMP}")
+            self.execute(f"CREATE TEMPORARY TABLE dbmasker_batch ON COMMIT DELETE ROWS AS "
+                         f"SELECT {names} FROM {target} LIMIT 0")
+            self._temp_for = signature
+        with self.conn.cursor() as cursor, cursor.copy(f"COPY {_TEMP} ({names}) FROM STDIN") as copy:
+            for key, new in rows:
+                copy.write_row((*key, *new))
+        join = " AND ".join(f"t.{self.quote(c)} = v.{self.quote(c)}" for c in key_cols)
+        sets = ", ".join(f"{self.quote(c)} = v.{self.quote(c)}" for c in columns)
+        self.execute(f"UPDATE {target} AS t SET {sets} FROM {_TEMP} AS v WHERE {join}")
 
     def stream_row_ids(
         self, table: Table, columns: Sequence[str], size: int

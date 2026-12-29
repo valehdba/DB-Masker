@@ -314,7 +314,11 @@ def kill_masking_sessions(db):
                 "SELECT session_id FROM sys.dm_exec_sessions WHERE program_name = 'dbmasker'"
             ):
                 if pid not in own:
-                    admin.execute(f"KILL {int(pid)}")
+                    try:
+                        admin.execute(f"KILL {int(pid)}")
+                    except Exception as exc:
+                        if exc.args[0] != 6106:  # that session has already ended by itself
+                            raise
         else:
             own = db.adapter.query("SELECT SYS_CONTEXT('USERENV','SID') FROM dual")[0][0]
             for sid, serial in admin.query(

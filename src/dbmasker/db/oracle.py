@@ -345,6 +345,12 @@ class OracleAdapter(Adapter):
             return f"{ordered} FETCH FIRST {int(limit)} ROWS ONLY"
         return f"SELECT * FROM ({ordered}) WHERE ROWNUM <= {int(limit)}"
 
+    def _key_offset_sql(self, select_list, source, where, order, skip) -> str:
+        where_sql = f" WHERE {where}" if where else ""
+        ordered = f"SELECT {select_list} FROM {source}{where_sql} ORDER BY {order}"
+        return (f"SELECT {select_list} FROM (SELECT s.*, ROWNUM AS dbmasker_rn FROM ({ordered}) s "
+                f"WHERE ROWNUM <= {int(skip) + 1}) WHERE dbmasker_rn = {int(skip) + 1}")
+
     def stream_row_ids(
         self, table: Table, columns: Sequence[str], size: int
     ) -> Iterator[list[tuple[tuple, tuple]]]:

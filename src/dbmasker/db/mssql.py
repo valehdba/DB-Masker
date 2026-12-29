@@ -99,7 +99,7 @@ class MSSQLAdapter(Adapter):
 
     def _checkpoint_ddl(self, name: str) -> str:
         return (
-            f"CREATE TABLE {name} (job_id varchar(40) NOT NULL, table_name nvarchar(300) NOT NULL, "
+            f"CREATE TABLE {name} (job_id nvarchar(40) NOT NULL, table_name nvarchar(300) NOT NULL, "
             "state nvarchar(max), PRIMARY KEY (job_id, table_name))"
         )
 
@@ -261,6 +261,11 @@ class MSSQLAdapter(Adapter):
         where_sql = f" WHERE {where}" if where else ""
         return f"SELECT TOP ({int(limit)}) {select_list} FROM {source}{where_sql} ORDER BY {order}"
 
+    def _key_offset_sql(self, select_list, source, where, order, skip) -> str:
+        where_sql = f" WHERE {where}" if where else ""
+        return (f"SELECT {select_list} FROM {source}{where_sql} ORDER BY {order} "
+                f"OFFSET {int(skip)} ROWS FETCH NEXT 1 ROWS ONLY")
+
     def update_batch(self, table, key_cols, columns, rows) -> None:
         """Set-based update through a #temp table (pymssql executemany is one round trip per row)."""
         if not rows:
@@ -289,7 +294,8 @@ class MSSQLAdapter(Adapter):
             )
         join = " AND ".join(f"t.{self.quote(c)} = v.{self.quote(c)}" for c in key_cols)
         sets = ", ".join(f"t.{self.quote(c)} = v.{self.quote(c)}" for c in columns)
-        self.execute(f"UPDATE t SET {sets} FROM {target} AS t JOIN {_TEMP} AS v ON {join}")
+        # the hint also fixes the join order: scanning the target would lock rows of other workers
+        self.execute(f"UPDATE t SET {sets} FROM {_TEMP} AS v INNER LOOP JOIN {target} AS t ON {join}")
 
     def rollback(self) -> None:
         super().rollback()

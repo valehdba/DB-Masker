@@ -73,7 +73,9 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--confirm-database", help="required with --execute: the database/service name")
     run.add_argument("--resume", metavar="JOB_ID", help="continue an interrupted job")
     run.add_argument("--batch-size", type=int, default=2000)
-    run.add_argument("--workers", type=int, default=2)
+    run.add_argument("--workers", type=int, default=2, help="database connections used at the same time")
+    run.add_argument("--split-rows", type=int, default=500_000,
+                     help="share tables from this size between workers (0 = never)")
     run.add_argument("--pause-ms", type=int, default=0, help="throttle between batches")
     run.add_argument("--allow-temp-key", action="store_true", help="MySQL/SQL Server tables without a key")
     run.add_argument("--mask-foreign-keys", action="store_true",
@@ -142,6 +144,7 @@ def _cmd_run(args) -> int:
             batch_size=max(1, args.batch_size), workers=args.workers, dry_run=not args.execute,
             allow_temp_key=args.allow_temp_key, pause_ms=args.pause_ms,
             mask_foreign_keys=args.mask_foreign_keys, verify=not args.no_verify,
+            split_rows=max(0, args.split_rows),
         )
     config = _config(args)
     if not options.dry_run:

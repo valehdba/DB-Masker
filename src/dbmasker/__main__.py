@@ -1,5 +1,6 @@
 import sys
 
-from dbmasker.cli import main
+if __name__ == "__main__":
+    from dbmasker.cli import main
 
-sys.exit(main())
+    sys.exit(main())

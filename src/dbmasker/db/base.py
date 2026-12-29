@@ -234,6 +234,37 @@ class Adapter(ABC):
             parts.append("(" + " AND ".join(terms) + ")")
         return "(" + " OR ".join(parts) + ")", params
 
+    def _upto_clause(
+        self, table: Table, key_cols: Sequence[str], bound: Sequence[Any]
+    ) -> tuple[str, list[Any]]:
+        """``key <= bound``. The leading column is repeated on its own so an index scan can stop there."""
+        quoted = [self.quote(c) for c in key_cols]
+        marks = [self._key_mark(table, c) for c in key_cols]
+        if len(quoted) == 1:
+            return f"{quoted[0]} <= {marks[0]}", [bound[0]]
+        parts, params = [], [bound[0]]
+        for i, col in enumerate(quoted):
+            last = i == len(quoted) - 1
+            terms = [f"{quoted[j]} = {marks[j]}" for j in range(i)] + [f"{col} {'<=' if last else '<'} {marks[i]}"]
+            params.extend([*bound[:i], bound[i]])
+            parts.append("(" + " AND ".join(terms) + ")")
+        return f"({quoted[0]} <= {marks[0]} AND (" + " OR ".join(parts) + "))", params
+
+    def _key_offset_sql(self, select_list: str, source: str, where: str, order: str, skip: int) -> str:
+        where_sql = f" WHERE {where}" if where else ""
+        return f"SELECT {select_list} FROM {source}{where_sql} ORDER BY {order} LIMIT 1 OFFSET {int(skip)}"
+
+    def key_after(
+        self, table: Table, key_cols: Sequence[str], last_key: Sequence[Any] | None, skip: int
+    ) -> tuple | None:
+        """The key that follows ``last_key`` after skipping ``skip`` rows; None past the end."""
+        columns = ", ".join(self.quote(c) for c in key_cols)
+        where, params = ("", []) if last_key is None else self._after_clause(table, key_cols, last_key)
+        rows = self.query(
+            self._key_offset_sql(columns, self.qualified(table.schema, table.name), where, columns, skip), params
+        )
+        return rows[0] if rows else None
+
     def _limit_sql(self, select_list: str, source: str, where: str, order: str, limit: int) -> str:
         where_sql = f" WHERE {where}" if where else ""
         return f"SELECT {select_list} FROM {source}{where_sql} ORDER BY {order} LIMIT {int(limit)}"
@@ -245,10 +276,15 @@ class Adapter(ABC):
         columns: Sequence[str],
         last_key: Sequence[Any] | None,
         size: int,
+        upto: Sequence[Any] | None = None,
     ) -> list[tuple]:
-        """Next ``size`` rows ordered by key, as ``(*key, *columns)``."""
+        """Next ``size`` rows ordered by key, not beyond ``upto``, as ``(*key, *columns)``."""
         select_list = self._select_list(table, [*key_cols, *columns])
         where, params = ("", []) if last_key is None else self._after_clause(table, key_cols, last_key)
+        if upto is not None:
+            end, end_params = self._upto_clause(table, key_cols, upto)
+            where = f"{where} AND {end}" if where else end
+            params = [*params, *end_params]
         order = ", ".join(self.quote(c) for c in key_cols)
         sql = self._limit_sql(select_list, self.qualified(table.schema, table.name), where, order, size)
         return self.query(sql, params)

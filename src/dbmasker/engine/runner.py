@@ -18,8 +18,10 @@ from typing import Any
 from dbmasker.db import create_adapter
 from dbmasker.db.base import TEMP_KEY_COLUMN, Adapter
 from dbmasker.engine.copies import find_copies
+from dbmasker.engine.helpers import Helpers, transform
 from dbmasker.engine.preflight import Issue, Strategy, preflight
 from dbmasker.engine.relations import Relations, expand
+from dbmasker.engine.split import find_bounds, range_name
 from dbmasker.engine.state import JobState, decode_key, encode_key, row_digest
 from dbmasker.engine.verify import (
     Check,
@@ -127,6 +129,10 @@ class JobRunner:
         self.shapes: dict = {}
         self.linked = False  # linked columns are being masked: sessions must allow it
         self._state_lock = threading.Lock()
+        self._state_saved = 0.0
+        self.helpers = Helpers({}, 1)
+        self.workers = max(1, min(options.workers, 16))
+        self._slots = threading.BoundedSemaphore(self.workers)  # one per working connection
 
     # -- setup -----------------------------------------------------------------
     def _prepare_job(self) -> None:
@@ -162,6 +168,26 @@ class JobRunner:
         with self._state_lock:
             self.job.tables.setdefault(table, {}).update(changes)
             self.job.save()
+            self._state_saved = time.monotonic()
+
+    def _note_rows(self, table: str, rows: int) -> None:
+        """Row counts are only informative here: do not write the file for every batch."""
+        assert self.job is not None
+        with self._state_lock:
+            self.job.tables.setdefault(table, {})["rows"] = rows
+            if time.monotonic() - self._state_saved >= 1:
+                self.job.save()
+                self._state_saved = time.monotonic()
+
+    def _rows(self, table: str) -> int:
+        """Rows done so far, over all ranges of a split table."""
+        if self.job is None:
+            return 0
+        with self._state_lock:
+            entry = self.job.tables.get(table, {})
+            names = [table] if not entry.get("ranges") else [
+                range_name(table, i) for i in range(len(entry["ranges"]) + 1)]
+            return sum(self.job.tables.get(n, {}).get("rows", 0) for n in names)
 
     # -- run -------------------------------------------------------------------
     def run(self) -> JobResult:
@@ -207,15 +233,20 @@ class JobRunner:
         )
         for table_plan in self.plan.tables:
             self.progress(TableProgress(table_plan.full_name, "waiting"))
-        workers = max(1, min(self.options.workers, 16, len(self.plan.tables)))
-        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="mask") as pool:
-            futures = [
-                pool.submit(
-                    self._run_table, by_name[(p.schema, p.table)], p, strategies[p.full_name]
-                )
-                for p in self.plan.tables
-            ]
-            result.tables = [f.result() for f in futures]
+        workers = min(self.workers, len(self.plan.tables))
+        if not self.options.dry_run:
+            self.helpers = Helpers(self._all_maskers(by_name), self.workers)
+        try:
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="mask") as pool:
+                futures = [
+                    pool.submit(
+                        self._run_table, by_name[(p.schema, p.table)], p, strategies[p.full_name]
+                    )
+                    for p in self.plan.tables
+                ]
+                result.tables = [f.result() for f in futures]
+        finally:
+            self.helpers.close()
         if not self.options.dry_run:
             if all(t.status == "done" for t in result.tables):
                 self._restore(result)
@@ -461,6 +492,8 @@ class JobRunner:
             self.job.status = "completed"
             self.job.secret = ""  # the key is not needed any more
             self.job.samples = {}
+            for entry in self.job.tables.values():
+                entry.pop("ranges", None)
             if self.db_checkpoints:
                 try:
                     with create_adapter(self.config) as adapter:
@@ -487,14 +520,16 @@ class JobRunner:
                 adapter = self._open()
                 self._preview(adapter, table, columns, maskers, result)
             else:
-                result.rows = self._mask_with_retries(table, name, strategy, columns, maskers)
+                result.rows, ranges = self._mask_table(table, name, strategy, columns, maskers)
+                if ranges > 1:
+                    result.strategy += f", {ranges} ranges shared by up to {self.workers} workers"
         except Cancelled:
             result.status = "cancelled"
-            result.rows = self.job.tables.get(name, {}).get("rows", 0) if self.job else 0
+            result.rows = self._rows(name)
         except Exception as exc:  # one failing table must not take the application down
             log.error("masking %s failed: %s", name, _first_line(exc))
             result.status, result.error = "failed", _first_line(exc)
-            result.rows = self.job.tables.get(name, {}).get("rows", 0) if self.job else 0
+            result.rows = self._rows(name)
         finally:
             if adapter is not None:
                 adapter.close()
@@ -504,6 +539,17 @@ class JobRunner:
         self.progress(TableProgress(name, result.status, result.rows, table.row_estimate, result.error))
         return result
 
+    def _all_maskers(self, by_name: dict) -> dict[str, list[Masker]]:
+        found = {}
+        for plan in self.plan.tables:
+            table = by_name[(plan.schema, plan.table)]
+            try:
+                found[plan.full_name] = [
+                    Masker(r, self._column(table, r.column), self.secret) for r in plan.rules]
+            except Exception as exc:  # reported by the table itself
+                log.debug("no helpers for %s: %s", plan.full_name, type(exc).__name__)
+        return found
+
     def _open(self) -> Adapter:
         adapter = create_adapter(self.config)
         adapter.connect()
@@ -512,33 +558,134 @@ class JobRunner:
             adapter.allow_reference_updates()
         return adapter
 
-    @staticmethod
-    def _transform(maskers: list[Masker], values: tuple) -> tuple:
-        return tuple(m(v) for m, v in zip(maskers, values, strict=True))
-
     def _preview(self, adapter, table, columns, maskers, result: TableResult) -> None:
         rows = adapter.sample_rows(table, columns, 200)
         result.status, result.rows = "preview", len(rows)
         shown = [0] * len(columns)
         for row in rows:
-            new = self._transform(maskers, row)  # transform everything: surfaces bad values early
+            new = transform(maskers, [row])[0]  # transform everything: surfaces bad values early
             for i, (before, after) in enumerate(zip(row, new, strict=True)):
                 if before not in (None, "") and shown[i] < PREVIEW_ROWS:
                     shown[i] += 1
                     result.preview.append((columns[i], str(before)[:200], "NULL" if after is None else str(after)[:200]))
 
-    def _mask_with_retries(self, table, name, strategy, columns, maskers) -> int:
+    def _mask_table(self, table, name, strategy, columns, maskers) -> tuple[int, int]:
+        """``(rows, number of ranges)``."""
+        if strategy.mode == "rowid":
+            rows = self._with_retries(
+                table, name, lambda a: self._mask_by_row_id(a, table, name, columns, maskers))
+            return rows, 1
+        keys = strategy.key_columns
+        bounds = self._with_retries(table, name, lambda a: self._prepare_key(a, table, name, keys))
+        started, before = time.monotonic(), self._rows(name)
+        total = len(bounds) + 1
+        finished: list[int] = []
+
+        def report() -> None:
+            done, elapsed = self._rows(name), time.monotonic() - started
+            self.progress(TableProgress(
+                name, "running", done, max(table.row_estimate, done),
+                f"{len(finished)} of {total} ranges done" if bounds else "",
+                (done - before) / elapsed if elapsed else 0.0,
+            ))
+
+        failed = threading.Event()
+
+        def work(index: int) -> None:
+            part = range_name(name, index) if bounds else name
+            lower = bounds[index - 1] if index else None
+            upper = bounds[index] if index < len(bounds) else None
+            try:
+                self._with_retries(table, part, lambda a: self._mask_range(
+                    a, table, part, keys, columns, maskers, lower, upper, report, failed), failed)
+                finished.append(index)
+            except Cancelled:
+                raise
+            except Exception:
+                failed.set()  # no point in letting the other ranges run on
+                raise
+
+        if not bounds:
+            work(0)
+        else:
+            self.helpers.start()
+            with ThreadPoolExecutor(min(self.workers, total), thread_name_prefix="range") as pool:
+                errors = [f.exception() for f in [pool.submit(work, i) for i in range(total)]]
+            real = [e for e in errors if e is not None and not isinstance(e, Cancelled)]
+            if real:
+                raise real[0]
+            if any(errors):
+                raise Cancelled
+        if keys == [TEMP_KEY_COLUMN]:
+            self._with_retries(table, name, lambda a: self._drop_temp_key(a, table))
+        return self._rows(name), total
+
+    def _prepare_key(self, adapter: Adapter, table: Table, name: str, keys: list[str]) -> list[tuple]:
+        """Add a temporary key if needed and fix the ranges. Saved before the first write."""
+        assert self.job is not None
+        entry = self.job.tables.get(name, {})
+        saved = entry.get("ranges")
+        if saved:
+            if entry.get("keys") != keys:
+                raise RuntimeError(self._key_changed(entry.get("keys"), keys))
+            parts = [range_name(name, i) for i in range(len(saved) + 1)]
+        else:
+            parts = [name]
+        checkpoints = [self._load(adapter, part) for part in parts]
+        for part, checkpoint in zip(parts, checkpoints, strict=True):
+            self._note_rows(part, checkpoint.get("rows", 0))
+        temporary = keys == [TEMP_KEY_COLUMN]
+        if temporary and not all(c.get("done") for c in checkpoints):
+            if not adapter.has_column(table.schema, table.name, TEMP_KEY_COLUMN):
+                self.progress(TableProgress(name, "running", message="adding temporary key column"))
+                adapter.rollback()
+                adapter.add_temp_key(table)
+            adapter.rollback()
+        if saved:
+            return [decode_key(b) for b in saved]
+        if checkpoints[0] or self.workers == 1 or self.options.split_rows <= 0:
+            return []  # already under way as a whole, or nothing to share
+        self.progress(TableProgress(name, "running", 0, table.row_estimate, "looking for key ranges"))
+        bounds = find_bounds(
+            adapter, table, keys, self.workers, self.options.split_rows, self._stop_if_cancelled)
+        if bounds:
+            self._save_state(name, ranges=[encode_key(b) for b in bounds], keys=keys)
+            if self.db_checkpoints:
+                # rows made in advance: concurrent first inserts would deadlock on MySQL
+                state = json.dumps({"rows": 0, "done": False, "keys": keys})
+                for index in range(len(bounds) + 1):
+                    adapter.save_checkpoint(self.job.job_id, range_name(name, index), state)
+                adapter.commit()
+        return bounds
+
+    @staticmethod
+    def _key_changed(old: Any, new: list[str]) -> str:
+        return (f"the key of this table changed since the job started (was {old}, now {new}): "
+                "restore the old key to resume")
+
+    @staticmethod
+    def _drop_temp_key(adapter: Adapter, table: Table) -> None:
+        if adapter.has_column(table.schema, table.name, TEMP_KEY_COLUMN):
+            adapter.rollback()
+            adapter.drop_temp_key(table)
+
+    def _with_retries(self, table: Table, name: str, action: Callable[[Adapter], Any],
+                      stop: threading.Event | None = None) -> Any:
+        """Run ``action`` on a fresh connection, again after transient errors. Holds a worker slot."""
+        with self._slots:
+            return self._attempts(table, name, action, stop)
+
+    def _attempts(self, table: Table, name: str, action: Callable[[Adapter], Any],
+                  stop: threading.Event | None) -> Any:
         attempts = 0
         progress_mark = -1
         while True:
             adapter = None
             try:
-                if self.cancel.is_set():
+                if self.cancel.is_set() or (stop is not None and stop.is_set()):
                     raise Cancelled
                 adapter = self._open()
-                if strategy.mode == "rowid":
-                    return self._mask_by_row_id(adapter, table, name, columns, maskers)
-                return self._mask_by_key(adapter, table, name, strategy, columns, maskers)
+                return action(adapter)
             except Cancelled:
                 raise
             except Exception as exc:
@@ -551,7 +698,8 @@ class JobRunner:
                     raise
                 delay = min(2 ** attempts, 60)
                 log.warning("%s: %s; retry %d in %ds", name, _first_line(exc), attempts, delay)
-                self.progress(TableProgress(name, "retrying", done, table.row_estimate,
+                self.progress(TableProgress(table.full_name, "retrying", self._rows(table.full_name),
+                                            table.row_estimate,
                                             f"{_first_line(exc)} (retry {attempts} in {delay}s)"))
                 if self.cancel.wait(delay):
                     raise Cancelled from None
@@ -586,7 +734,7 @@ class JobRunner:
         if self.db_checkpoints:
             adapter.save_checkpoint(self.job.job_id, name, json.dumps(checkpoint))
             adapter.commit()
-            self._save_state(name, rows=checkpoint["rows"])
+            self._note_rows(name, checkpoint["rows"])
             return
         # Local journal: record the intent first so that a crash around COMMIT can be resolved.
         previous = self.job.tables.get(name, {}).get("checkpoint", {})
@@ -594,17 +742,17 @@ class JobRunner:
         adapter.commit()
         self._save_state(name, rows=checkpoint["rows"], checkpoint=checkpoint)
 
-    def _resolve_pending(self, adapter, table, strategy, columns, checkpoint: dict) -> dict:
+    def _resolve_pending(self, adapter, table, keys, columns, checkpoint: dict, lower, upper) -> dict:
         """Did the batch that was in flight during a crash reach the database?"""
         pending = checkpoint.pop("pending", None)
-        if not pending or strategy.mode == "rowid":
+        if not pending:
             return checkpoint
         rows = adapter.fetch_batch(
-            table, strategy.key_columns, columns, decode_key(checkpoint.get("last_key")), pending["size"]
+            table, keys, columns, decode_key(checkpoint.get("last_key")) or lower, pending["size"], upper
         )
         adapter.rollback()
         probe = pending["probe"]
-        width = len(strategy.key_columns)
+        width = len(keys)
         if probe is None:
             committed = True
         elif len(rows) <= probe:
@@ -622,60 +770,48 @@ class JobRunner:
         return hmac.new(self.secret, row_digest(values).encode(), hashlib.sha256).hexdigest()
 
     # -- strategies -------------------------------------------------------------
-    def _mask_by_key(self, adapter, table, name, strategy, columns, maskers) -> int:
-        keys = strategy.key_columns
-        checkpoint = self._resolve_pending(adapter, table, strategy, columns, self._load(adapter, name))
-        temporary = keys == [TEMP_KEY_COLUMN]
-        if not checkpoint.get("done") and checkpoint.get("keys", keys) != keys:
-            raise RuntimeError(
-                f"the key of this table changed since the job started (was {checkpoint['keys']}, "
-                f"now {keys}): restore the old key to resume"
-            )
-        if not checkpoint.get("done"):
-            if temporary and not adapter.has_column(table.schema, table.name, TEMP_KEY_COLUMN):
-                self.progress(TableProgress(name, "running", message="adding temporary key column"))
-                adapter.rollback()
-                adapter.add_temp_key(table)
-            last_key = decode_key(checkpoint.get("last_key"))
-            done = checkpoint.get("rows", 0)
-            started, start_rows = time.monotonic(), done
-            width = len(keys)
-            size = self._batch_size(table, columns)
-            while True:
-                if self.cancel.is_set():
-                    raise Cancelled
-                batch = adapter.fetch_batch(table, keys, columns, last_key, size)
-                if not batch:
+    def _mask_range(self, adapter, table, name, keys, columns, maskers, lower, upper, report, stop) -> None:
+        """Mask the rows after ``lower`` up to ``upper`` (None: open end) in committed batches."""
+        checkpoint = self._load(adapter, name)
+        if checkpoint.get("done"):
+            return
+        if checkpoint.get("keys", keys) != keys:
+            raise RuntimeError(self._key_changed(checkpoint["keys"], keys))
+        checkpoint = self._resolve_pending(adapter, table, keys, columns, checkpoint, lower, upper)
+        last_key = decode_key(checkpoint.get("last_key")) or lower
+        done = checkpoint.get("rows", 0)
+        width = len(keys)
+        size = self._batch_size(table, columns)
+        while True:
+            if self.cancel.is_set() or stop.is_set():
+                raise Cancelled
+            batch = adapter.fetch_batch(table, keys, columns, last_key, size, upper)
+            if not batch:
+                break
+            updates = []
+            probe, before = None, ""
+            originals = [row[width:] for row in batch]
+            for row, old, new in zip(
+                batch, originals, self.helpers.mask(table.full_name, maskers, originals), strict=True
+            ):
+                updates.append((row[:width], new) if new != old else None)
+            for index in range(len(batch) - 1, -1, -1):  # the last row that visibly changes
+                if updates[index] and row_digest(updates[index][1]) != row_digest(batch[index][width:]):
+                    probe, before = index, self._mark(batch[index][width:])
                     break
-                updates, probe, before = [], None, ""
-                for index, row in enumerate(batch):
-                    old = row[width:]
-                    new = self._transform(maskers, old)
-                    if new != old:
-                        updates.append((row[:width], new))
-                        if row_digest(new) != row_digest(old):
-                            probe, before = index, self._mark(old)
-                adapter.update_batch(table, keys, columns, updates)
-                last_key = batch[-1][:width]
-                done += len(batch)
-                checkpoint = {"last_key": encode_key(last_key), "rows": done, "done": False, "keys": keys}
-                pending = {"last_key": checkpoint["last_key"], "rows": done, "size": len(batch),
-                           "probe": probe, "before": before}
-                self._commit(adapter, name, checkpoint, pending)
-                elapsed = time.monotonic() - started
-                self.progress(TableProgress(
-                    name, "running", done, max(table.row_estimate, done),
-                    rows_per_second=(done - start_rows) / elapsed if elapsed else 0.0,
-                ))
-                if self.options.pause_ms:
-                    self.cancel.wait(self.options.pause_ms / 1000)
-            checkpoint = {"last_key": encode_key(last_key), "rows": done, "done": True}
-            self._commit(adapter, name, checkpoint, {"last_key": checkpoint["last_key"], "rows": done,
-                                                     "size": 0, "probe": None, "before": ""})
-        if temporary and adapter.has_column(table.schema, table.name, TEMP_KEY_COLUMN):
-            adapter.rollback()
-            adapter.drop_temp_key(table)
-        return checkpoint.get("rows", 0)
+            adapter.update_batch(table, keys, columns, [u for u in updates if u])
+            last_key = batch[-1][:width]
+            done += len(batch)
+            checkpoint = {"last_key": encode_key(last_key), "rows": done, "done": False, "keys": keys}
+            pending = {"last_key": checkpoint["last_key"], "rows": done, "size": len(batch),
+                       "probe": probe, "before": before}
+            self._commit(adapter, name, checkpoint, pending)
+            report()
+            if self.options.pause_ms:
+                self.cancel.wait(self.options.pause_ms / 1000)
+        checkpoint = {"last_key": encode_key(last_key), "rows": done, "done": True}
+        self._commit(adapter, name, checkpoint, {"last_key": checkpoint["last_key"], "rows": done,
+                                                 "size": 0, "probe": None, "before": ""})
 
     def _mask_by_row_id(self, adapter, table, name, columns, maskers) -> int:
         """One transaction: either the whole table is masked or nothing is."""
@@ -689,7 +825,7 @@ class JobRunner:
                 raise Cancelled
             updates = []
             for row_id, old in batch:
-                new = self._transform(maskers, old)
+                new = transform(maskers, [old])[0]
                 if new != old:
                     updates.append((row_id, new))
             adapter.update_by_row_id(table, columns, updates)

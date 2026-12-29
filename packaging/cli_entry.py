@@ -1,5 +1,10 @@
+import multiprocessing
 import sys
 
-from dbmasker.cli import main
+if __name__ == "__main__":
+    # Helper processes start this executable again: this call runs them and never returns.
+    multiprocessing.freeze_support()
 
-sys.exit(main())
+    from dbmasker.cli import main
+
+    sys.exit(main())

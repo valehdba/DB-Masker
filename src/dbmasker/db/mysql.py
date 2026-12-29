@@ -231,7 +231,8 @@ class MySQLAdapter(Adapter):
         )
         join = " AND ".join(f"t.{k} = v.{k}" for k in keys)
         sets = ", ".join(f"t.{c} = v.{c}" for c in cols)
-        self.execute(f"UPDATE {target} t JOIN {temp} v ON {join} SET {sets}")
+        # the batch comes first: scanning the target would lock rows of other workers
+        self.execute(f"UPDATE {temp} v STRAIGHT_JOIN {target} t ON {join} SET {sets}")
 
     def _index_part(self, table: Table, column: str) -> str:
         col = table.column(column)

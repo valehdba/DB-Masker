@@ -83,6 +83,16 @@ class RunPage(QWidget):
         self.workers = QSpinBox()
         self.workers.setRange(1, 16)
         self.workers.setValue(2)
+        self.workers.setToolTip("Database connections used at the same time, for several tables or for "
+                                "key ranges of one large table")
+        self.split = QSpinBox()
+        self.split.setRange(0, 1_000_000_000)
+        self.split.setSingleStep(100_000)
+        self.split.setGroupSeparatorShown(True)
+        self.split.setValue(500_000)
+        self.split.setSpecialValueText("never")
+        self.split.setSuffix(" rows")
+        self.split.setToolTip("Tables from this size are divided into key ranges shared by the workers")
         self.pause = QSpinBox()
         self.pause.setRange(0, 60_000)
         self.pause.setSuffix(" ms")
@@ -97,7 +107,7 @@ class RunPage(QWidget):
         self.passphrase.setPlaceholderText(
             "optional: same passphrase = same masked values across databases and runs")
         row = QHBoxLayout()
-        for label, widget in (("Batch size", self.batch), ("Parallel tables", self.workers),
+        for label, widget in (("Batch size", self.batch), ("Workers", self.workers), ("Split tables from", self.split),
                               ("Pause between batches", self.pause)):
             row.addWidget(QLabel(label))
             row.addWidget(widget)
@@ -171,6 +181,7 @@ class RunPage(QWidget):
             batch_size=self.batch.value(), workers=self.workers.value(), dry_run=dry_run,
             allow_temp_key=self.temp_key.isChecked(), pause_ms=self.pause.value(),
             mask_foreign_keys=self.foreign_keys.isChecked(), verify=self.verify.isChecked(),
+            split_rows=self.split.value(),
         )
 
     def _set_running(self, running: bool) -> None:

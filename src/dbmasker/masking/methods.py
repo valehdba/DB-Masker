@@ -33,7 +33,11 @@ class Keyed:
     """HMAC based pseudo randomness bound to a secret and a domain."""
 
     def __init__(self, secret: bytes, domain: str) -> None:
+        self._args = (secret, domain)
         self._base = hmac.new(secret, domain.encode() + b"\x00", hashlib.sha256)
+
+    def __reduce__(self) -> tuple:  # hash objects cannot be sent to helper processes
+        return Keyed, self._args
 
     def digest(self, value: str) -> bytes:
         h = self._base.copy()
@@ -258,6 +262,13 @@ class Method:
     fn: Callable | None = None
     unique_safe: bool = False  # distinct inputs stay distinct (collisions practically impossible)
     params: dict = field(default_factory=dict)  # default parameters, shown in the UI
+
+    def __reduce__(self) -> tuple:
+        return _method, (self.id,)
+
+
+def _method(method_id: str) -> Method:
+    return METHODS[method_id]
 
 
 _TEXT = ("string",)

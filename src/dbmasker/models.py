@@ -197,4 +197,5 @@ class JobOptions:
     lock_timeout_s: int = 30
     max_retries: int = 5
     mask_foreign_keys: bool = False
+    split_rows: int = 500_000  # tables from this size are shared by several workers; 0 = never
     verify: bool = True
