@@ -306,7 +306,11 @@ def kill_masking_sessions(db):
                 "SELECT id FROM information_schema.processlist WHERE db = \x00", (db.config.database,)
             ):
                 if pid not in own:
-                    admin.execute(f"KILL {int(pid)}")
+                    try:
+                        admin.execute(f"KILL {int(pid)}")
+                    except Exception as exc:
+                        if exc.args[0] != 1094:  # that session has already ended by itself
+                            raise
         elif db.engine == "mssql":
             own = {a.query("SELECT @@SPID")[0][0] for a in [admin, *keep]}
             admin.commit()
