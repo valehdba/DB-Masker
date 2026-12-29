@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime as dt
+
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -16,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from dbmasker.engine import history
 from dbmasker.engine.preflight import Issue
 from dbmasker.engine.runner import JobResult
 from dbmasker.engine.validation import Validation
@@ -23,10 +26,13 @@ from dbmasker.gui.common import AppState, Page
 from dbmasker.gui.components.basics import Badge, Panel, button, form_layout, label, scrolled, splitter
 from dbmasker.gui.components.charts import LineChart
 from dbmasker.gui.components.grid import DataGrid, framed
-from dbmasker.gui.components.options import OptionsPanel, blockers
+from dbmasker.gui.components.options import OptionsPanel, blockers, needs_person
+from dbmasker.gui.components.script_dialog import database_name, save_script
+from dbmasker.gui.components.steps import StepsBar
 from dbmasker.gui.design.tokens import SPACE, tone_of
 from dbmasker.gui.i18n import tr
 from dbmasker.gui.models.records import Col
+from dbmasker.gui.pages.plan import seal_or_ask
 from dbmasker.gui.pages.scan import duration
 from dbmasker.gui.services.jobs import JobController, Row
 
@@ -84,19 +90,33 @@ def confirm_facts(state: AppState, found: Validation) -> list[tuple[str, str]]:
         (tr("Version"), str(who.get("version", ""))),
         (tr("Scope"), tr("{s} schemas, {t} tables, {c} columns, about {r} rows", s=found.schemas, t=found.tables,
                          c=found.columns, r=f"{found.rows:,}")),
+        (tr("Expected time"), expected_time(state, found.rows)),
         (tr("Mapping"), found.mapping),
         (tr("Recovery"), tr("An interrupted job can be resumed from its checkpoints. To get the originals back, create the "
                             "copy again.")),
     ]
 
 
-def database_name(state: AppState) -> str:
-    """What has to be typed: from the server when it says it."""
-    fields = state.identity.fields if state.identity else {}
-    for key in ("database", "container", "name"):
-        if fields.get(key):
-            return str(fields[key])
-    return (state.info.database if state.info else "") or (state.config.database if state.config else "")
+def expected_time(state: AppState, rows: int) -> str:
+    """From the speed of the last finished job on this database. A guess, and shown as one."""
+    source = state.config.label() if state.config else ""
+    for job in history.entries("job", 40):
+        if job.get("source") != source or job.get("status") != "Completed":
+            continue
+        try:
+            took = (dt.datetime.fromisoformat(job["finished"]) - dt.datetime.fromisoformat(job["started"])).total_seconds()
+            done = sum(t["rows"] for t in job["tables"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if done >= 1000 and took >= 1:
+            return tr("about {x}, by the speed of the last job here", x=duration(rows * took / done))
+    return tr("shown a few seconds after the start")
+
+
+def clock(moment: dt.datetime | None) -> str:
+    if moment is None:
+        return "–"
+    return f"{moment:%H:%M:%S}" if moment.date() == dt.date.today() else f"{moment:%d.%m %H:%M}"
 
 
 class ExecutionPage(Page):
@@ -104,14 +124,18 @@ class ExecutionPage(Page):
         super().__init__(state, tr("Execution Center"), tr("Data is changed in batches, each with its checkpoint in the "
                                                            "same transaction."))
         self.jobs, self.options, self.go = jobs, options, go
-        self.validate_button = button(tr("Validate"), lambda: go("validation"), icon="shield-check")
+        self.script_button = button(tr("Generate SQL script..."), lambda: save_script(self, state), icon="scroll-text",
+                                    tip=tr("Writes the plan as an SQL file that a DBA can run by hand"))
         self.dry_button = button(tr("Dry run"), self.dry_run, icon="eye")
-        self.execute_button = button(tr("Execute masking..."), self.execute, "danger", icon="play")
+        self.execute_button = button(tr("Start masking..."), self.execute, "danger", icon="play")
         self.stop_button = button(tr("Safe stop"), jobs.stop, icon="square", tip=tr("Finishes the current batch. The job can "
                                                                                     "be resumed."))
         self.history_button = button(tr("Resume or retry..."), lambda: go("active"), icon="rotate-ccw")
-        for widget in (self.validate_button, self.dry_button, self.execute_button, self.stop_button, self.history_button):
+        for widget in (self.script_button, self.dry_button, self.history_button, self.stop_button, self.execute_button):
             self.actions.addWidget(widget)
+        self.steps = StepsBar(state, jobs, go)
+        self.layout_.addWidget(self.steps)
+        self._approved_here = False
         top = Panel()
         head = QHBoxLayout()
         self.badge = Badge("UNKNOWN")
@@ -121,14 +145,17 @@ class ExecutionPage(Page):
         top.body.addLayout(head)
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
-        self.bar.setTextVisible(False)
+        self.bar.setTextVisible(True)
+        self.bar.setMinimumHeight(24)
+        self.bar.setFormat("")
         top.body.addWidget(self.bar)
         self.numbers: dict[str, object] = {}
         line = QGridLayout()
         line.setHorizontalSpacing(SPACE * 3)
         for index, (key, title) in enumerate((
-            ("tables", tr("Tables")), ("rows", tr("Rows")), ("speed", tr("Rows per second")), ("elapsed", tr("Duration")),
-            ("remaining", tr("Remaining (estimate)")), ("failed", tr("Failed tables")), ("retries", tr("Retries")),
+            ("started", tr("Started")), ("elapsed", tr("Duration")), ("remaining", tr("Remaining (estimate)")),
+            ("finish", tr("Finished at (estimate)")), ("tables", tr("Tables")), ("rows", tr("Rows")),
+            ("speed", tr("Rows per second")), ("failed", tr("Failed tables")), ("retries", tr("Retries")),
         )):
             value = self.numbers[key] = label("–")
             line.addWidget(label(title, "small"), 0, index)
@@ -189,10 +216,12 @@ class ExecutionPage(Page):
         return min(0.99, row.done / row.total) if row.total and row.done else None
 
     def refresh(self) -> None:
-        state, why = self.state, blockers(self.state)
+        state, why = self.state, needs_person(self.state)
         idle = not state.busy
         self.execute_button.setEnabled(idle and not why)
-        self.execute_button.setToolTip(" ".join(why))
+        self.execute_button.setToolTip(" ".join(why) or tr("Approves and validates the plan, asks once, then masks and "
+                                                           "verifies."))
+        self.script_button.setEnabled(state.connected and bool(state.plan.rule_count()))
         self.dry_button.setEnabled(idle and not blockers(state, validated=False))
         self.dry_button.setToolTip(" ".join(blockers(state, validated=False)))
         self.stop_button.setEnabled(self.jobs.running and not self.jobs.stopping)
@@ -200,7 +229,7 @@ class ExecutionPage(Page):
         self.options.setEnabled(not self.jobs.running)
         if not self.jobs.running and self.jobs.result is None:
             self.badge.set(state.environment)
-            self.message.setText(" ".join(why) if why else tr("Ready. The plan is approved and validated."))
+            self.message.setText(" ".join(why) if why else tr("Ready. Start masking checks everything first and asks before it changes data."))
         self._progress()
 
     def _progress(self) -> None:
@@ -218,10 +247,17 @@ class ExecutionPage(Page):
             self.grid.set_records(rows)
         else:
             self.grid.model.touch()
-        share = totals["rows"] / totals["total"] if totals["total"] else 0
         finished = totals["tables"] and totals["finished"] == totals["tables"]
-        self.bar.setValue(1000 if finished else min(990, int(1000 * share)))
-        numbers = {"tables": f"{totals['finished']} / {totals['tables']}", "rows": f"{totals['rows']:,} / ~{totals['total']:,}",
+        phase, share = totals["phase"], 1.0 if finished else min(0.99, totals["share"])
+        # before the first batch nobody knows how long it takes: a moving bar instead of a wrong number
+        self.bar.setRange(0, 0 if phase == "Preparing" else 1000)
+        self.bar.setValue(int(1000 * share))
+        self.bar.setFormat(self._bar_text(phase, share, totals))
+        finish = jobs.ended if not jobs.running else None
+        if jobs.running and totals["remaining"] is not None:
+            finish = dt.datetime.now() + dt.timedelta(seconds=totals["remaining"])
+        numbers = {"started": clock(jobs.started), "finish": ("~" if jobs.running and finish else "") + clock(finish),
+                   "tables": f"{totals['finished']} / {totals['tables']}", "rows": f"{totals['rows']:,} / ~{totals['total']:,}",
                    "speed": f"{totals['speed']:,.0f}" if jobs.running else "–", "elapsed": duration(totals["elapsed"]),
                    "remaining": duration(totals["remaining"]), "failed": str(totals["failed"]),
                    "retries": str(totals["retries"])}
@@ -230,6 +266,19 @@ class ExecutionPage(Page):
         self.speed.set(list(jobs.speeds))
         self.batch.set(list(jobs.batches))
 
+    @staticmethod
+    def _bar_text(phase: str, share: float, totals: dict) -> str:
+        if not totals["tables"]:
+            return ""
+        if phase == "Preparing":
+            return tr("Checking before the first change...")
+        if phase == "Verifying":
+            return tr("Masked. Verifying: {n} of {t} tables", n=totals["finished"], t=totals["tables"])
+        text = f"{share:.0%}"  # a single % at the end is no placeholder of QProgressBar
+        if phase and totals["remaining"] is not None:
+            text += "  ·  " + tr("about {x} left", x=duration(totals["remaining"]))
+        return text
+
     # -- actions -----------------------------------------------------------------------
     def dry_run(self) -> None:
         if not blockers(self.state, validated=False):
@@ -237,15 +286,49 @@ class ExecutionPage(Page):
             self.jobs.start(self.state.copy_plan(), self.options.options(True))
 
     def execute(self) -> None:
+        """One button: approve, validate, ask once, run. The first problem stops it and is shown."""
         state = self.state
-        if blockers(state) or state.busy or state.validation is None:
+        if needs_person(state) or state.busy:
             return
-        found = state.validation
+        self._approved_here = not state.approved
+        if self._approved_here:
+            if not seal_or_ask(self, state):
+                return
+            state.plan_changed.emit()
+        if state.validation is not None and state.validation.ready:
+            self._confirm()
+        elif self.jobs.validate(self.options.options(False), self._validated):
+            self.badge.set("RUNNING", text=tr("Checking..."))
+            self.message.setText(tr("Checking the plan against the database. Nothing is changed yet."))
+
+    def _validated(self, found: Validation) -> None:
+        if found.ready and not blockers(self.state):
+            self._confirm()
+            return
+        self._withdraw()
+        self.state.validation = found  # stays readable on the next page
+        self.state.validation_changed.emit()
+        self.state.notify(tr("{n} problems stop this job", n=sum(i.blocking for i in found.items)), "fail", "validation")
+        self.go("validation")
+
+    def _withdraw(self) -> None:
+        """An approval given only for this start does not outlive a cancelled start."""
+        if self._approved_here:
+            self._approved_here = False
+            self.state.withdraw_approval()
+
+    def _confirm(self) -> None:
+        state, found = self.state, self.state.validation
+        if found is None:
+            return
         dialog = ConfirmDialog(self, database_name(state), confirm_facts(state, found),
                                [f"{i.object}: {i.reason}" for i in found.items if i.status in ("WARNING", "UNKNOWN")])
         if dialog.exec() == QDialog.DialogCode.Accepted and not blockers(state):
             self.issues.set_records([])
+            self._approved_here = False
             self.jobs.start(state.copy_plan(), self.options.options(False))
+        else:
+            self._withdraw()
 
     def _refused(self, issues: list[Issue]) -> None:
         self.badge.set("BLOCKED")

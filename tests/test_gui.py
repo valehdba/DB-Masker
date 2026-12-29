@@ -103,7 +103,8 @@ def test_execute_is_blocked_until_every_step_is_done(window):
     assert "empty" in blockers(state)[0]
     state.set_scan(scan_result([finding()]))
     state.add_rule("s0", "t0", MaskRule("c0", "email"))
-    assert not page.execute_button.isEnabled() and blockers(state)
+    assert blockers(state)  # approval and validation are open: the button does them itself, a gap in the plan stops it
+    assert page.execute_button.isEnabled() == state.readiness().ready
 
 
 def test_a_partial_scan_is_shown_as_incomplete(window):

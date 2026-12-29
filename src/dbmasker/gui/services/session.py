@@ -300,6 +300,9 @@ class AppState(QObject):
         approval.seal(self.plan, self.passphrase)
         return bool(self.plan.seal)
 
+    def withdraw_approval(self) -> None:
+        self._plan_touched()
+
     @property
     def approved(self) -> bool:
         return self.trusted and approval.sealed(self.plan, self.passphrase)

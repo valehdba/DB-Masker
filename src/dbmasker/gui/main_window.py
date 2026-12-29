@@ -489,7 +489,12 @@ class MainWindow(QMainWindow):
                                                if state.last_duration >= 1 else "<0:01"))
 
     def _speed(self, totals: dict) -> None:
-        self.status["speed"].setText(tr("{n} rows/s", n=f"{totals['speed']:,.0f}") if totals else "")
+        text = ""
+        if totals:
+            text = f"{min(0.99, totals['share']):.0%}  ·  " + tr("{n} rows/s", n=f"{totals['speed']:,.0f}")
+            if totals["remaining"] is not None:
+                text += "  ·  " + tr("about {x} left", x=duration(totals["remaining"]))
+        self.status["speed"].setText(text)
 
     def _notified(self, notice: Notice) -> None:
         self.status["message"].setText(notice.text)

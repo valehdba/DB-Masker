@@ -41,6 +41,7 @@ from dbmasker.gui.components.basics import (
 )
 from dbmasker.gui.components.grid import DataGrid
 from dbmasker.gui.components.rule_dialog import RuleDialog, RuleEditor
+from dbmasker.gui.components.script_dialog import save_script
 from dbmasker.gui.design.tokens import tone_of
 from dbmasker.gui.i18n import tr
 from dbmasker.gui.models.records import Col
@@ -101,6 +102,21 @@ class CompareDialog(QDialog):
         layout.addWidget(button(tr("Close"), self.accept), 0, Qt.AlignmentFlag.AlignRight)
 
 
+def seal_or_ask(parent: QWidget, state: AppState) -> bool:
+    """Approve the plan. Without a credential store a passphrase has to protect the approval."""
+    if state.seal_plan():
+        return True
+    if not state.trusted:
+        return False
+    text, ok = QInputDialog.getText(parent, tr("Passphrase"), tr("No credential store is available. Enter a passphrase "
+                                                                 "for this plan and its jobs:"),
+                                    QLineEdit.EchoMode.Password)
+    if not ok or not text:
+        return False
+    state.passphrase = text
+    return state.seal_plan()
+
+
 class PlanPage(Page):
     def __init__(self, state: AppState, jobs: JobController, go) -> None:
         super().__init__(state, tr("Masking Plans"), tr("Equal values of one mapping domain get equal results, so joins "
@@ -115,7 +131,9 @@ class PlanPage(Page):
         menu = QMenu(more)
         for text, slot in ((tr("Open plan..."), self.open), (tr("Save plan"), self.save),
                            (tr("Save plan as..."), self.save_as), (tr("Compare with file..."), self.compare),
-                           (tr("Version history..."), self.versions), (tr("New empty plan"), self.new)):
+                           (tr("Version history..."), self.versions),
+                           (tr("Generate SQL script..."), lambda: save_script(self, self.state)),
+                           (tr("New empty plan"), self.new)):
             menu.addAction(text, slot)
         more.setMenu(menu)
         for widget in (self.status, more, self.revalidate_button, self.approve_button):
@@ -379,20 +397,10 @@ class PlanPage(Page):
             text += "\n" + ", ".join(f"{tr(RISK[k])}: {risks[k]}" for k in RISK if risks[k])
         if not ask(self, tr("Approve plan"), text):
             return
-        if not self.state.seal_plan() and not self._passphrase():
+        if not seal_or_ask(self, self.state):
             return
         self.state.plan_changed.emit()
         self.state.notify(tr("The plan is approved"), "ok", "validation")
-
-    def _passphrase(self) -> bool:
-        """This computer has no credential store: a passphrase has to protect the approval."""
-        text, ok = QInputDialog.getText(self, tr("Passphrase"), tr("No credential store is available. Enter a passphrase "
-                                                                   "for this plan and its jobs:"),
-                                        QLineEdit.EchoMode.Password)
-        if not ok or not text:
-            return False
-        self.state.passphrase = text
-        return self.state.seal_plan()
 
     def revalidate(self) -> None:
         if self.jobs.revalidate(lambda: self.state.notify(tr("The plan has new scan evidence"), "ok", "plans")):

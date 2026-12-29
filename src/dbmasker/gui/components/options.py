@@ -106,6 +106,15 @@ class OptionsPanel(QWidget):
             mapping_profile=self.profile.currentData() or "")
 
 
+def needs_person(state: AppState) -> list[str]:
+    """Like ``blockers``, without the steps that "Start masking" does by itself: approval and validation."""
+    why = blockers(state, validated=False)
+    if why and not state.approved and state.trusted and state.plan.rule_count() and state.readiness().ready and \
+            state.config is not None and state.environment in ("TEST", "UAT", "DEVELOPMENT"):
+        return []
+    return why
+
+
 def blockers(state: AppState, validated: bool = True) -> list[str]:
     """Why masking cannot start now, in the order a person would fix it. Empty: it can."""
     if state.config is None:

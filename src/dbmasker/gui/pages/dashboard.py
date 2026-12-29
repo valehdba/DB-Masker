@@ -12,6 +12,7 @@ from dbmasker.gui.components.basics import EmptyState, KpiCard, Panel, button, s
 from dbmasker.gui.components.brand import BrandLogo
 from dbmasker.gui.components.charts import BarChart, LineChart, ShareChart
 from dbmasker.gui.components.grid import DataGrid
+from dbmasker.gui.components.steps import StepsBar
 from dbmasker.gui.design.tokens import SPACE, tone_of
 from dbmasker.gui.i18n import tr
 from dbmasker.gui.models.records import Col
@@ -49,6 +50,7 @@ class DashboardPage(Page):
         self.actions.addSpacing(SPACE)
         self.actions.addWidget(BrandLogo())
 
+        self.layout_.addWidget(StepsBar(state, jobs, go))
         body = QWidget()
         layout = QVBoxLayout(body)
         layout.setContentsMargins(0, 0, 4, 0)
