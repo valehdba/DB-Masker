@@ -291,6 +291,18 @@ class OracleAdapter(Adapter):
             return f"XMLTYPE({PH})"
         return PH
 
+    def _prefix_expr(self, table: Table, column: str, chars: int) -> str:
+        found = table.column(column)
+        expression = self.quote(column)
+        if found is not None and found.kind in ("json", "xml"):
+            expression = self._read_expr(table, column).rsplit(" AS ", 1)[0]
+        elif found is not None and "LOB" not in found.data_type:
+            return f"SUBSTR({expression}, 1, {int(chars)})"
+        return f"DBMS_LOB.SUBSTR({expression}, {int(chars)}, 1)"
+
+    def _first_rows_sql(self, select_list: str, source: str, limit: int) -> str:
+        return f"SELECT {select_list} FROM {source} WHERE ROWNUM <= {int(limit)}"
+
     def copy_checks(self) -> list:
         return [self._materialized_views, self._flashback_archive, self._statistics]
 

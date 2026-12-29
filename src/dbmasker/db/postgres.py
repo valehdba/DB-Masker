@@ -191,6 +191,9 @@ class PostgresAdapter(Adapter):
             return f"{self.quote(column)}::text"
         return self.quote(column)
 
+    def _prefix_expr(self, table: Table, column: str, chars: int) -> str:
+        return f"LEFT({self.quote(column)}::text, {int(chars)})"
+
     def copy_checks(self) -> list:
         return [self._materialized_views, self._publications, self._statistics]
 

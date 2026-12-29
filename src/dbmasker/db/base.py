@@ -18,6 +18,7 @@ log = logging.getLogger("dbmasker.db")
 PH = "\x00"
 CHECKPOINT_TABLE = "dbmasker_checkpoint"
 TEMP_KEY_COLUMN = "dbmasker_rid"
+PREVIEW_CHARS = 300
 
 
 class Adapter(ABC):
@@ -130,6 +131,32 @@ class Adapter(ABC):
 
     @abstractmethod
     def sample_rows(self, table: Table, columns: Sequence[str], limit: int) -> list[tuple]: ...
+
+    def _prefix_expr(self, table: Table, column: str, chars: int) -> str:
+        """Start of a long value, cut by the server so that large documents are never transferred."""
+        name = self.quote(column)
+        return f"LEFT({name}, {int(chars)})"
+
+    def preview_rows(self, table: Table, limit: int) -> list[tuple]:
+        """First rows of every column for display; binary and exotic types become a short note."""
+        parts = []
+        for c in table.columns:
+            if c.kind in ("binary", "other"):
+                label = c.data_type.replace("'", "")
+                parts.append(f"CASE WHEN {self.quote(c.name)} IS NULL THEN NULL ELSE '<{label}>' END "
+                             f"AS {self.quote(c.name)}")
+            elif c.kind in ("json", "xml") or (c.kind == "string" and (c.max_length or 10**9) > 4000):
+                parts.append(f"{self._prefix_expr(table, c.name, PREVIEW_CHARS)} AS {self.quote(c.name)}")
+            else:
+                parts.append(self._read_expr(table, c.name))
+        try:
+            return self.query(self._first_rows_sql(
+                ", ".join(parts), self.qualified(table.schema, table.name), limit))
+        finally:
+            self.rollback()
+
+    def _first_rows_sql(self, select_list: str, source: str, limit: int) -> str:
+        return f"SELECT {select_list} FROM {source} LIMIT {int(limit)}"
 
     def count_rows(self, schema: str, table: str) -> int:
         return int(self.query(f"SELECT COUNT(*) FROM {self.qualified(schema, table)}")[0][0])

@@ -112,10 +112,11 @@ class MSSQLAdapter(Adapter):
         base = "FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id "
         columns = []
         for row in self.query(
-            "SELECT s.name, t.name, c.name, ty.name, c.is_nullable, c.max_length, c.precision, c.scale, "
+            "SELECT s.name, t.name, c.name, COALESCE(ty.name, TYPE_NAME(c.user_type_id)), c.is_nullable, c.max_length, c.precision, c.scale, "
             "c.is_computed, c.is_identity, c.generated_always_type "
             f"{base} JOIN sys.columns c ON c.object_id = t.object_id "
-            "JOIN sys.types ty ON ty.user_type_id = c.system_type_id "
+            # geography, geometry and hierarchyid have no base type: they must still be listed
+            "LEFT JOIN sys.types ty ON ty.user_type_id = c.system_type_id "
             f"WHERE {scope} ORDER BY s.name, t.name, c.column_id",
             params,
         ):
@@ -199,6 +200,12 @@ class MSSQLAdapter(Adapter):
         if found is not None and found.kind == "xml":
             return f"CAST({self.quote(column)} AS nvarchar(max)) AS {self.quote(column)}"
         return self.quote(column)
+
+    def _prefix_expr(self, table: Table, column: str, chars: int) -> str:
+        return f"LEFT(CAST({self.quote(column)} AS nvarchar(max)), {int(chars)})"
+
+    def _first_rows_sql(self, select_list: str, source: str, limit: int) -> str:
+        return f"SELECT TOP ({int(limit)}) {select_list} FROM {source}"
 
     def copy_checks(self) -> list:
         return [self._tracking, self._statistics]

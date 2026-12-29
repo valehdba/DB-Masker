@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QProgressBar,
     QSpinBox,
     QTableView,
@@ -23,6 +24,7 @@ from dbmasker.db import create_adapter
 from dbmasker.detect.rules import BY_ID
 from dbmasker.detect.scanner import ScanResult, scan
 from dbmasker.gui.common import AppState, Worker, button, page_layout, show_error
+from dbmasker.gui.pages.preview import PREVIEW_LIMIT, TablePreviewDialog
 from dbmasker.masking.methods import METHODS, suggest_rule
 from dbmasker.models import Finding
 from dbmasker.report import export_findings
@@ -165,6 +167,9 @@ class ScanPage(QWidget):
         self.view.horizontalHeader().setStretchLastSection(True)
         self.view.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.view.selectionModel().currentRowChanged.connect(self._show_advice)
+        self.view.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.view.customContextMenuRequested.connect(self._context_menu)
+        self.view.setToolTip("Right-click a row to preview the table data")
         layout.addWidget(self.view, 1)
 
         self.advice = QTextBrowser()
@@ -178,6 +183,25 @@ class ScanPage(QWidget):
         bottom.addWidget(button("Export report...", self._export))
         bottom.addWidget(button("Add checked to masking plan →", self._add_to_plan, "primary"))
         layout.addLayout(bottom)
+
+    def _context_menu(self, position) -> None:
+        index = self.view.indexAt(position)
+        if index.isValid():
+            finding = self.model.findings[self.proxy.mapToSource(index).row()]
+            self.table_menu(finding.schema, finding.table).exec(self.view.viewport().mapToGlobal(position))
+
+    def table_menu(self, schema: str, table: str) -> QMenu:
+        menu = QMenu(self)
+        action = menu.addAction(f"Preview data of {schema}.{table} (first {PREVIEW_LIMIT} rows)")
+        action.setEnabled(self.state.config is not None and (schema, table) in self.state.tables)
+        action.triggered.connect(lambda _=False: self.preview_table(schema, table))
+        return menu
+
+    def preview_table(self, schema: str, table: str) -> TablePreviewDialog:
+        dialog = TablePreviewDialog(self, self.state, self.state.tables[(schema, table)])
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.open()
+        return dialog
 
     def _apply_filter(self) -> None:
         level = self.confidence.currentText()
