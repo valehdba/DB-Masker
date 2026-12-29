@@ -17,6 +17,7 @@ from typing import Any
 
 from dbmasker.db import create_adapter
 from dbmasker.db.base import TEMP_KEY_COLUMN, Adapter
+from dbmasker.engine.copies import find_copies
 from dbmasker.engine.preflight import Issue, Strategy, preflight
 from dbmasker.engine.relations import Relations, expand
 from dbmasker.engine.state import JobState, decode_key, encode_key, row_digest
@@ -242,6 +243,7 @@ class JobRunner:
             adapter, tables, self.plan, self.options, resume_id, set(self.shapes)
         )
         issues += self._local_job_warnings(resume_id)
+        issues += [Issue("warning", table, message) for table, message in find_copies(adapter, self.plan)]
         if relations is not None:
             issues += [Issue("error", t, m) for t, m in relations.errors]
             issues += [Issue("warning", t, m) for t, m in relations.warnings]

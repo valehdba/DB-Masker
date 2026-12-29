@@ -163,6 +163,22 @@ IBANs, card and phone numbers. A value that is not a valid document stops the jo
 (`invalid_values = mask` replaces it in text columns instead). **Review the field list**: add
 any path the sample missed.
 
+## Indirect copies
+
+Validate, Preview and Execute warn about places that keep real values after masking, with a
+suggested fix. Nothing there is changed by the application.
+
+| Engine | Checked |
+|---|---|
+| all | tables named like a copy (`customers_bak`, `audit_customers`) with the same column names |
+| PostgreSQL | materialized views, publications, planner statistics |
+| Oracle | materialized views, flashback archive, optimizer statistics |
+| SQL Server | Change Data Capture, Change Tracking, replication, statistics histograms |
+| MySQL | binary log, column histograms |
+
+A check the database user is not allowed to run is skipped silently, and copies under unrelated
+names are not found.
+
 ## Foreign keys and verification
 
 **Mask foreign key columns together** (`--mask-foreign-keys`) adds every column linked to a

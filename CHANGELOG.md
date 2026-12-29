@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0
+
+### Added
+- Warnings about indirect copies of masked data: lookalike tables, materialized views,
+  statistics, change capture, replication and binary logs, each with a suggested fix.
+
 ## 1.2.0
 
 ### Added

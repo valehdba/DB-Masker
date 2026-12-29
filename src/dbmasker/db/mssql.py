@@ -200,6 +200,46 @@ class MSSQLAdapter(Adapter):
             return f"CAST({self.quote(column)} AS nvarchar(max)) AS {self.quote(column)}"
         return self.quote(column)
 
+    def copy_checks(self) -> list:
+        return [self._tracking, self._statistics]
+
+    def _tracking(self, schema, table, columns) -> list[str]:
+        row = self.query(
+            "SELECT t.is_tracked_by_cdc, t.is_replicated, "
+            "(SELECT COUNT(*) FROM sys.change_tracking_tables c WHERE c.object_id = t.object_id) "
+            "FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id "
+            f"WHERE s.name = {PH} AND t.name = {PH}",
+            (schema, table),
+        )[0]
+        found = []
+        if row[0]:
+            found.append("Change Data Capture is on: its change table keeps original values "
+                         "(sys.sp_cdc_disable_table on the copy)")
+        if row[1]:
+            found.append("the table is replicated: subscribers hold original values")
+        if row[2]:
+            found.append("Change Tracking is on: disable it on the copy "
+                         f"(ALTER TABLE {self.qualified(schema, table)} DISABLE CHANGE_TRACKING)")
+        return found
+
+    def _statistics(self, schema, table, columns) -> list[str]:
+        rows = self.query(
+            "SELECT DISTINCT c.name FROM sys.stats st "
+            "JOIN sys.stats_columns sc ON sc.object_id = st.object_id AND sc.stats_id = st.stats_id "
+            "AND sc.stats_column_id = 1 "
+            "JOIN sys.columns c ON c.object_id = sc.object_id AND c.column_id = sc.column_id "
+            "JOIN sys.tables t ON t.object_id = st.object_id "
+            "JOIN sys.schemas s ON s.schema_id = t.schema_id "
+            "CROSS APPLY sys.dm_db_stats_properties(st.object_id, st.stats_id) p "
+            f"WHERE s.name = {PH} AND t.name = {PH} AND p.rows > 0",
+            (schema, table),
+        )
+        names = sorted({r[0] for r in rows} & set(columns))
+        if not names:
+            return []
+        return [f"statistics histograms hold values of {', '.join(names)}: "
+                f"UPDATE STATISTICS {self.qualified(schema, table)} WITH FULLSCAN after masking"]
+
     def sample_rows(self, table: Table, columns: Sequence[str], limit: int) -> list[tuple]:
         select_list = self._select_list(table, columns)
         try:
