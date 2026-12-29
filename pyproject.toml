@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dbmasker"
-version = "2.1.0"
+version = "2.1.1"
 description = "Find and mask sensitive data in PostgreSQL, Oracle, SQL Server and MySQL"
 readme = "README.md"
 authors = [{ name = "Azercell DBA team" }]

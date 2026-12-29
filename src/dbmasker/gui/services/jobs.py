@@ -218,7 +218,7 @@ class JobController(QObject):
         return "Preparing"
 
     # -- actions -----------------------------------------------------------------------
-    def validate(self, options: JobOptions, done) -> bool:
+    def validate(self, options: JobOptions, done, failed=None) -> bool:
         state = self.state
         if state.busy or state.config is None:
             return False
@@ -233,7 +233,7 @@ class JobController(QObject):
             state.validation_changed.emit()
             done(found)
 
-        state.run(task, ended)
+        state.run(task, ended, failed)
         return True
 
     def start(self, plan: MaskPlan, options: JobOptions, resume: JobState | None = None) -> bool:

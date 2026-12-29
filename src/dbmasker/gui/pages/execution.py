@@ -124,7 +124,7 @@ class ExecutionPage(Page):
         super().__init__(state, tr("Execution Center"), tr("Data is changed in batches, each with its checkpoint in the "
                                                            "same transaction."))
         self.jobs, self.options, self.go = jobs, options, go
-        self.script_button = button(tr("Generate SQL script..."), lambda: save_script(self, state), icon="scroll-text",
+        self.script_button = button(tr("SQL script..."), lambda: save_script(self, state), icon="scroll-text",
                                     tip=tr("Writes the plan as an SQL file that a DBA can run by hand"))
         self.dry_button = button(tr("Dry run"), self.dry_run, icon="eye")
         self.execute_button = button(tr("Start masking..."), self.execute, "danger", icon="play")
@@ -297,7 +297,7 @@ class ExecutionPage(Page):
             state.plan_changed.emit()
         if state.validation is not None and state.validation.ready:
             self._confirm()
-        elif self.jobs.validate(self.options.options(False), self._validated):
+        elif self.jobs.validate(self.options.options(False), self._validated, self._not_validated):
             self.badge.set("RUNNING", text=tr("Checking..."))
             self.message.setText(tr("Checking the plan against the database. Nothing is changed yet."))
 
@@ -310,6 +310,13 @@ class ExecutionPage(Page):
         self.state.validation_changed.emit()
         self.state.notify(tr("{n} problems stop this job", n=sum(i.blocking for i in found.items)), "fail", "validation")
         self.go("validation")
+
+    def _not_validated(self, text: str) -> None:
+        """The check itself broke, for example because the connection was lost."""
+        self._withdraw()
+        self.badge.set("FAILED")
+        self.message.setText(text)
+        self.state.notify(text, "fail", "execution")
 
     def _withdraw(self) -> None:
         """An approval given only for this start does not outlive a cancelled start."""

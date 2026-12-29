@@ -608,6 +608,11 @@ class Adapter(ABC):
     def is_transient(self, exc: BaseException) -> bool:
         """Lost connection, deadlock or lock timeout: safe to reconnect and retry."""
 
+    def _raise_if_lost(self, exc: BaseException) -> None:
+        """A lost connection says nothing about rights: the caller must see it and may try again."""
+        if self.is_transient(exc):
+            raise exc
+
     def post_mask_advice(self) -> list[str]:
         return []
 

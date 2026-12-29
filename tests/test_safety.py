@@ -485,3 +485,27 @@ def test_direct_runner_calls_have_no_way_around(db):
     assert caught.value.exit_code == 5
     assert JobRunner(db.config, ready_plan(db.adapter, plan), options()).run().ok
     assert isinstance(db.adapter, Adapter)
+
+
+def test_a_lost_connection_is_not_a_missing_right(db, monkeypatch):
+    """Whichever query of the identity check loses the connection, the error can be retried."""
+    kind = type(db.adapter)
+    real, calls = kind.query, {"n": 0, "lose": 0}
+
+    def query(self, *args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == calls["lose"]:
+            self.conn.close()
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(kind, "query", query)
+    db.adapter.identity()
+    count = calls["n"]
+    assert count
+    for lose in range(1, count + 1):
+        with create_adapter(db.config) as adapter:
+            calls.update(n=0, lose=lose)
+            with pytest.raises(Exception) as caught:
+                adapter.identity()
+            assert adapter.is_transient(caught.value), (lose, caught.value)
+            calls["lose"] = 0

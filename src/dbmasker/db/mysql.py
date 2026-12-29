@@ -124,8 +124,8 @@ class MySQLAdapter(Adapter):
         host, port, database, read_only = self.query("SELECT @@hostname, @@port, DATABASE(), @@read_only")[0]
         try:
             read_only = read_only or self.query("SELECT @@super_read_only")[0][0]
-        except pymysql.MySQLError:
-            pass  # MariaDB: read_only is the only flag
+        except pymysql.MySQLError as exc:
+            self._raise_if_lost(exc)  # otherwise MariaDB: read_only is the only flag
         role = "primary"
         try:
             for statement in ("SHOW REPLICA STATUS", "SHOW SLAVE STATUS"):
@@ -135,7 +135,8 @@ class MySQLAdapter(Adapter):
                     break
                 except pymysql.err.ProgrammingError:  # old servers do not know the new word
                     continue
-        except pymysql.MySQLError:
+        except pymysql.MySQLError as exc:
+            self._raise_if_lost(exc)
             role = "unknown"
             unknown.append("replica status (REPLICATION CLIENT privilege)")
         self.rollback()
