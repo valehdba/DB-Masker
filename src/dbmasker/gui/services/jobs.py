@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import threading
 import time
 from collections import deque
@@ -169,6 +170,8 @@ class JobController(QObject):
         self.stopping = False
         self.dry_run = True
         self.began = self.took = 0.0
+        self.started: dt.datetime | None = None  # wall clock, for people
+        self.ended: dt.datetime | None = None
         self.speeds: deque[float] = deque(maxlen=300)
         self.batches: deque[float] = deque(maxlen=300)
         self._last = (0.0, 0)
@@ -193,13 +196,26 @@ class JobController(QObject):
     def totals(self) -> dict:
         tables = self.tables().values()
         done, total = sum(t[0] for t in tables), sum(max(t[0], t[1]) for t in tables)
-        speed = self.speeds[-1] if self.speeds and self.running else 0.0
+        recent = list(self.speeds)[-20:] if self.running else []  # one batch more or less must not move the estimate
+        speed = sum(recent) / len(recent) if recent else 0.0
         states = [t[2] for t in tables]
         return {"rows": done, "total": total, "speed": speed,
                 "tables": len(states), "finished": sum(s in ("done", "preview") for s in states),
                 "failed": states.count("failed"), "retries": sum(r.retries for r in self.rows.values()),
                 "elapsed": (time.monotonic() - self.began) if self.running else self.took,
-                "remaining": (total - done) / speed if speed and total > done else None}
+                "remaining": (total - done) / speed if speed and total > done else None, "phase": self.phase(states),
+                "share": min(1.0, done / total) if total else 0.0}
+
+    def phase(self, states: list[str] | None = None) -> str:
+        """What a running job is doing now: "", "Preparing", "Masking" or "Verifying"."""
+        if not self.running:
+            return ""
+        states = [t[2] for t in self.tables().values()] if states is None else states
+        if "verifying" in states:
+            return "Verifying"
+        if any(s in ("running", "retrying", "done", "preview", "failed") for s in states):
+            return "Masking"
+        return "Preparing"
 
     # -- actions -----------------------------------------------------------------------
     def validate(self, options: JobOptions, done) -> bool:
@@ -229,6 +245,7 @@ class JobController(QObject):
         self.speeds.clear()
         self.batches.clear()
         self.dry_run, self.began, self._last = options.dry_run, time.monotonic(), (time.monotonic(), 0)
+        self.started, self.ended = dt.datetime.now(), None
         for t in plan.tables:
             found = state.tables.get((t.schema, t.table))
             self.rows[(t.full_name, "")] = Row(t.full_name, total=found.row_estimate if found else 0)
@@ -314,7 +331,7 @@ class JobController(QObject):
     def _tick(self) -> None:
         now, rows = time.monotonic(), sum(t[0] for t in self.tables().values())
         then, before = self._last
-        if now > then:
+        if now > then and (rows or self.speeds):  # the checks before the first batch are not masking time
             self.speeds.append(max(0.0, (rows - before) / (now - then)))
         self._last = (now, rows)
         self.state.speed_changed.emit(self.totals())
@@ -322,7 +339,7 @@ class JobController(QObject):
 
     def _stopped(self) -> None:
         self._clock.stop()
-        self.took = time.monotonic() - self.began
+        self.took, self.ended = time.monotonic() - self.began, dt.datetime.now()
         self.state.active_job = ""
         self.state.speed_changed.emit({})
         self.changed.emit()
