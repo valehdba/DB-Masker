@@ -134,6 +134,11 @@ class Adapter(ABC):
     def count_rows(self, schema: str, table: str) -> int:
         return int(self.query(f"SELECT COUNT(*) FROM {self.qualified(schema, table)}")[0][0])
 
+    # -- indirect copies --------------------------------------------------------
+    def copy_checks(self) -> list:
+        """Callables ``(schema, table, columns) -> warnings`` about other places holding the values."""
+        return []
+
     # -- foreign keys -----------------------------------------------------------
     @abstractmethod
     def _foreign_key_rows(self) -> list[tuple]:

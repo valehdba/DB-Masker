@@ -267,6 +267,46 @@ class OracleAdapter(Adapter):
             return f"XMLTYPE({PH})"
         return PH
 
+    def copy_checks(self) -> list:
+        return [self._materialized_views, self._flashback_archive, self._statistics]
+
+    def _materialized_views(self, schema, table, columns) -> list[str]:
+        rows = self.query(
+            "SELECT owner, name FROM all_dependencies WHERE type = 'MATERIALIZED VIEW' "
+            f"AND referenced_type = 'TABLE' AND referenced_owner = {PH} AND referenced_name = {PH}",
+            (schema, table),
+        )
+        return [f"materialized view {o}.{n} may keep old values: refresh it completely after masking"
+                for o, n in rows if (o, n) != (schema, table)]
+
+    def _flashback_archive(self, schema, table, columns) -> list[str]:
+        rows = self.query(
+            f"SELECT flashback_archive_name FROM all_flashback_archive_tables "
+            f"WHERE owner_name = {PH} AND table_name = {PH}",
+            (schema, table),
+        ) if self._has_view("ALL_FLASHBACK_ARCHIVE_TABLES") else self.query(
+            f"SELECT flashback_archive_name FROM dba_flashback_archive_tables "
+            f"WHERE owner_name = {PH} AND table_name = {PH}",
+            (schema, table),
+        )
+        return [f"flashback archive '{r[0]}' keeps the history of this table with original values"
+                for r in rows]
+
+    def _has_view(self, name: str) -> bool:
+        return bool(self.query(f"SELECT COUNT(*) FROM all_views WHERE view_name = {PH}", (name,))[0][0])
+
+    def _statistics(self, schema, table, columns) -> list[str]:
+        rows = self.query(
+            f"SELECT column_name FROM all_tab_col_statistics WHERE owner = {PH} AND table_name = {PH} "
+            "AND low_value IS NOT NULL",
+            (schema, table),
+        )
+        names = sorted({r[0] for r in rows} & set(columns))
+        if not names:
+            return []
+        return [f"optimizer statistics hold low, high and histogram values of {', '.join(names)}: "
+                f"DBMS_STATS.GATHER_TABLE_STATS('{schema}', '{table}', no_invalidate => FALSE) after masking"]
+
     def sample_rows(self, table: Table, columns: Sequence[str], limit: int) -> list[tuple]:
         select_list = self._select_list(table, columns)
         return self.query(

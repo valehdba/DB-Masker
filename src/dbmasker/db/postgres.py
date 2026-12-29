@@ -178,6 +178,42 @@ class PostgresAdapter(Adapter):
             return f"{self.quote(column)}::text"
         return self.quote(column)
 
+    def copy_checks(self) -> list:
+        return [self._materialized_views, self._publications, self._statistics]
+
+    def _materialized_views(self, schema, table, columns) -> list[str]:
+        rows = self.query(
+            "SELECT DISTINCT vn.nspname, v.relname FROM pg_depend d "
+            "JOIN pg_rewrite r ON r.oid = d.objid "
+            "JOIN pg_class v ON v.oid = r.ev_class AND v.relkind = 'm' "
+            "JOIN pg_namespace vn ON vn.oid = v.relnamespace "
+            "JOIN pg_class t ON t.oid = d.refobjid JOIN pg_namespace n ON n.oid = t.relnamespace "
+            f"WHERE n.nspname = {PH} AND t.relname = {PH}",
+            (schema, table),
+        )
+        return [f"materialized view {s}.{v} may keep old values: "
+                f"REFRESH MATERIALIZED VIEW {self.qualified(s, v)} after masking" for s, v in rows]
+
+    def _publications(self, schema, table, columns) -> list[str]:
+        rows = self.query(
+            f"SELECT pubname FROM pg_publication_tables WHERE schemaname = {PH} AND tablename = {PH}",
+            (schema, table),
+        )
+        return [f"published by '{r[0]}': subscribers receive the changes and may already hold "
+                "original values" for r in rows]
+
+    def _statistics(self, schema, table, columns) -> list[str]:
+        rows = self.query(
+            f"SELECT attname FROM pg_stats WHERE schemaname = {PH} AND tablename = {PH} "
+            f"AND attname = ANY({PH}) AND (most_common_vals IS NOT NULL OR histogram_bounds IS NOT NULL)",
+            (schema, table, list(columns)),
+        )
+        if not rows:
+            return []
+        names = ", ".join(sorted(r[0] for r in rows))
+        return [f"planner statistics hold sample values of {names}: "
+                f"ANALYZE {self.qualified(schema, table)} after masking"]
+
     def sample_rows(self, table: Table, columns: Sequence[str], limit: int) -> list[tuple]:
         select_list = self._select_list(table, columns)
         source = self.qualified(table.schema, table.name)

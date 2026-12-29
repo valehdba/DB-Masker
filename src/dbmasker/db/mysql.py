@@ -167,6 +167,26 @@ class MySQLAdapter(Adapter):
         self.execute("SET SESSION foreign_key_checks = 0")
         self.commit()
 
+    def copy_checks(self) -> list:
+        return [self._binary_log, self._histograms]
+
+    def _binary_log(self, schema, table, columns) -> list[str]:
+        if not self.query("SELECT @@log_bin")[0][0]:
+            return []
+        return ["binary logging is on: binlogs and replicas receive the changes and keep old values"]
+
+    def _histograms(self, schema, table, columns) -> list[str]:
+        rows = self.query(
+            "SELECT column_name FROM information_schema.column_statistics "
+            f"WHERE schema_name = {PH} AND table_name = {PH}",
+            (schema, table),
+        )
+        names = sorted({r[0] for r in rows} & set(columns))
+        if not names:
+            return []
+        return [f"histograms hold sample values of {', '.join(names)}: ANALYZE TABLE "
+                f"{self.qualified(schema, table)} DROP HISTOGRAM ON {', '.join(map(self.quote, names))}"]
+
     def sample_rows(self, table: Table, columns: Sequence[str], limit: int) -> list[tuple]:
         select_list = self._select_list(table, columns)
         try:
