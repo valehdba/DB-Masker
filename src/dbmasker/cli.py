@@ -76,6 +76,9 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--workers", type=int, default=2)
     run.add_argument("--pause-ms", type=int, default=0, help="throttle between batches")
     run.add_argument("--allow-temp-key", action="store_true", help="MySQL/SQL Server tables without a key")
+    run.add_argument("--mask-foreign-keys", action="store_true",
+                     help="mask linked columns together; constraints are suspended and restored")
+    run.add_argument("--no-verify", action="store_true", help="skip the checks after masking")
     run.add_argument("--report", help="report file (.html or .json)")
 
     sub.add_parser("jobs", help="list unfinished jobs")
@@ -137,6 +140,7 @@ def _cmd_run(args) -> int:
         options = JobOptions(
             batch_size=max(1, args.batch_size), workers=args.workers, dry_run=not args.execute,
             allow_temp_key=args.allow_temp_key, pause_ms=args.pause_ms,
+            mask_foreign_keys=args.mask_foreign_keys, verify=not args.no_verify,
         )
     config = _config(args)
     if not options.dry_run:
@@ -167,9 +171,16 @@ def _cmd_run(args) -> int:
         print(f"{table.table}: {table.status}, {table.rows:,} rows, {table.strategy} {table.error}".rstrip())
         for column, before, after in table.preview:
             print(f"    {column}: {before!r} -> {after!r}")
+    for check in result.checks:
+        print(f"{check.status.upper():4} {check.table}.{check.column}: {check.name}: {check.detail}")
+    if result.constraint_error:
+        print(f"Foreign keys were NOT restored: {result.constraint_error}\n"
+              f"Restore script: {result.restore_script}", file=sys.stderr)
     if args.report:
         export_job(result, args.report, config.label())
-    if not result.dry_run and not result.ok:
+    if not result.verified:
+        print("Verification FAILED: review the checks above before sharing this database.", file=sys.stderr)
+    if not result.dry_run and (result.constraint_error or any(t.status != "done" for t in result.tables)):
         print(f"Job incomplete. Resume with: --resume {result.job_id}", file=sys.stderr)
     return 0 if result.ok else 1
 

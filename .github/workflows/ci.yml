@@ -88,6 +88,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "masking failed" }
           $left = & $psql -h 127.0.0.1 -p 55432 -U postgres -tAc "SELECT count(*) FROM customers WHERE email NOT LIKE '%@example.com'"
           if ($left.Trim() -ne "0") { throw "$left rows were not masked" }
+          & $psql -h 127.0.0.1 -p 55432 -U postgres -v ON_ERROR_STOP=1 -c "CREATE TABLE people (fin text PRIMARY KEY); CREATE TABLE accounts (id int PRIMARY KEY, owner_fin text REFERENCES people); INSERT INTO people SELECT 'AZ' || i FROM generate_series(1, 2000) i; INSERT INTO accounts SELECT i, 'AZ' || i FROM generate_series(1, 2000) i"
+          '{"tables":[{"schema":"public","table":"people","rules":[{"column":"fin","method":"hash"}]}]}' |
+            Set-Content -Encoding ascii "$env:RUNNER_TEMP\fk.json"
+          .\dist\dbmasker-cli.exe run @conn "$env:RUNNER_TEMP\fk.json" --execute --confirm-database postgres --mask-foreign-keys
+          if ($LASTEXITCODE -ne 0) { throw "foreign key masking failed" }
+          $bad = & $psql -h 127.0.0.1 -p 55432 -U postgres -tAc "SELECT (SELECT count(*) FROM accounts WHERE owner_fin LIKE 'AZ%') + 1000000 * (1 - (SELECT count(*) FROM pg_constraint WHERE contype = 'f'))"
+          if ($bad.Trim() -ne "0") { throw "foreign key check returned $bad" }
           & "$env:PGBIN\pg_ctl.exe" -D $data -w stop
       - name: Checksums
         shell: pwsh

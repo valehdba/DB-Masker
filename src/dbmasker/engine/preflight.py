@@ -54,7 +54,8 @@ def choose_strategy(
 
 
 def _check_table(
-    adapter: Adapter, table: Table, plan: TablePlan, options: JobOptions, issues: list[Issue]
+    adapter: Adapter, table: Table, plan: TablePlan, options: JobOptions, issues: list[Issue],
+    linked: set,
 ) -> Strategy | None:
     name = plan.full_name
 
@@ -91,13 +92,15 @@ def _check_table(
         if column.max_length is not None and column.max_length < 8 and method.unique_safe is False:
             if rule.method in ("first_name", "last_name", "full_name", "city", "address", "company"):
                 warn(f"{rule.column}: only {column.max_length} characters, values will be truncated")
-        if rule.column in table.referenced_columns:
+        handled = (table.schema, table.name, rule.column) in linked
+        if rule.column in table.referenced_columns and not handled:
             error(f"{rule.column}: referenced by a foreign key, updating it would break the constraint "
-                  "(disable the constraint or mask a different column)")
-        if rule.column in fk_columns:
-            error(f"{rule.column}: is a foreign key column, masking it would break the reference")
+                  "(turn on foreign key masking, or mask a different column)")
+        if rule.column in fk_columns and not handled:
+            error(f"{rule.column}: is a foreign key column, masking it would break the reference "
+                  "(turn on foreign key masking)")
         for key in table.unique_keys:
-            if rule.column not in key.columns or rule.method == "format_preserving":
+            if rule.column not in key.columns:
                 continue
             risky = not method.unique_safe
             if rule.method == "nullify":
@@ -107,6 +110,11 @@ def _check_table(
                       "use Format preserving, Keyed hash or Fake email")
             elif risky:
                 warn(f"{rule.column}: part of unique index {key.name}, duplicates are possible")
+            elif len(key.columns) == 1 and rule.method != "nullify":
+                warn(f"{rule.column}: unique column, a collision check runs before anything is written")
+            elif len(key.columns) > 1 and rule.method in ("format_preserving", "phone", "tckn"):
+                warn(f"{rule.column}: part of multi-column unique index {key.name}, which the collision "
+                     "check does not cover: Keyed hash is safer")
     if table.triggers:
         warn(f"UPDATE triggers will fire and may copy original values: {', '.join(table.triggers)}")
     if table.temporal:
@@ -124,7 +132,8 @@ def _check_table(
 
 
 def preflight(
-    adapter: Adapter, tables: list[Table], plan: MaskPlan, options: JobOptions, job_id: str = ""
+    adapter: Adapter, tables: list[Table], plan: MaskPlan, options: JobOptions, job_id: str = "",
+    linked: set | None = None,
 ) -> tuple[list[Issue], dict[str, Strategy]]:
     issues: list[Issue] = []
     strategies: dict[str, Strategy] = {}
@@ -148,7 +157,7 @@ def preflight(
         if table is None:
             issues.append(Issue("error", table_plan.full_name, "table not found or not accessible"))
             continue
-        strategy = _check_table(adapter, table, table_plan, options, issues)
+        strategy = _check_table(adapter, table, table_plan, options, issues, linked or set())
         if strategy:
             strategies[table_plan.full_name] = strategy
     adapter.rollback()

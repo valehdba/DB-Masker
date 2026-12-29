@@ -17,9 +17,17 @@ from typing import Any
 from dbmasker.db import create_adapter
 from dbmasker.db.base import TEMP_KEY_COLUMN, Adapter
 from dbmasker.engine.preflight import Issue, Strategy, preflight
+from dbmasker.engine.relations import Relations, expand
 from dbmasker.engine.state import JobState, decode_key, encode_key, row_digest
+from dbmasker.engine.verify import (
+    Check,
+    predict_collisions,
+    sample_digests,
+    verify_column,
+    verify_reference,
+)
 from dbmasker.masking.methods import Masker
-from dbmasker.models import ConnectionConfig, JobOptions, MaskPlan, Table, TablePlan
+from dbmasker.models import Column, ConnectionConfig, ForeignKeyRef, JobOptions, MaskPlan, Table, TablePlan
 
 log = logging.getLogger("dbmasker.run")
 
@@ -68,10 +76,18 @@ class JobResult:
     tables: list[TableResult] = field(default_factory=list)
     issues: list[Issue] = field(default_factory=list)
     advice: list[str] = field(default_factory=list)
+    checks: list[Check] = field(default_factory=list)
+    constraint_error: str = ""  # suspended constraints that could not be restored
+    restore_script: str = ""
+
+    @property
+    def verified(self) -> bool:
+        return not any(c.status == "fail" for c in self.checks)
 
     @property
     def ok(self) -> bool:
-        return all(t.status in ("done", "preview") for t in self.tables)
+        return (all(t.status in ("done", "preview") for t in self.tables)
+                and self.verified and not self.constraint_error)
 
 
 def derive_secret(passphrase: str, salt: bytes) -> bytes:
@@ -104,6 +120,8 @@ class JobRunner:
         self.cancel = cancel or threading.Event()
         self.secret = b""
         self.db_checkpoints = False
+        self.shapes: dict = {}
+        self.linked = False  # linked columns are being masked: sessions must allow it
         self._state_lock = threading.Lock()
 
     # -- setup -----------------------------------------------------------------
@@ -143,22 +161,33 @@ class JobRunner:
 
     # -- run -------------------------------------------------------------------
     def run(self) -> JobResult:
+        resume_id = self.job.job_id if self.job else ""
         adapter = create_adapter(self.config)
         adapter.connect()
         try:
-            schemas = sorted({t.schema for t in self.plan.tables})
-            tables = adapter.list_tables(schemas) if schemas else []
-            resume_id = self.job.job_id if self.job else ""
-            issues, strategies = preflight(adapter, tables, self.plan, self.options, resume_id)
-            issues += self._local_job_warnings(resume_id)
+            tables, relations, issues, strategies = self._check(adapter, resume_id)
             errors = [i for i in issues if i.level == "error"]
             if errors:
                 raise PreflightError(issues)
+            by_name = {(t.schema, t.name): t for t in tables}
             if not self.options.dry_run:
                 self._prepare_job()
-                self.db_checkpoints = self._setup_checkpoints(adapter, issues)
                 assert self.job is not None
+                if not resume_id:
+                    try:
+                        self._check_collisions(by_name, issues)
+                    except Cancelled:
+                        raise PreflightError(
+                            [*issues, Issue("error", "-", "stopped before anything was changed")]
+                        ) from None
+                    if relations is not None:
+                        self.job.shapes = [[*node, asdict(c)] for node, c in self.shapes.items()]
+                        self._record_constraints(adapter, relations.constraints)
+                self.db_checkpoints = self._setup_checkpoints(adapter, issues)
                 self.job.save()
+                if self.options.verify:
+                    self._sample_originals(by_name, strategies)
+                self._suspend(adapter, issues, new_job=not resume_id)
             else:
                 self.secret = secrets.token_bytes(32)
             advice = adapter.post_mask_advice()
@@ -172,7 +201,6 @@ class JobRunner:
             issues=issues,
             advice=advice,
         )
-        by_name = {(t.schema, t.name): t for t in tables}
         for table_plan in self.plan.tables:
             self.progress(TableProgress(table_plan.full_name, "waiting"))
         workers = max(1, min(self.options.workers, 16, len(self.plan.tables)))
@@ -184,10 +212,195 @@ class JobRunner:
                 for p in self.plan.tables
             ]
             result.tables = [f.result() for f in futures]
-        result.finished = dt.datetime.now().isoformat(timespec="seconds")
         if not self.options.dry_run:
+            if all(t.status == "done" for t in result.tables):
+                self._restore(result)
+                if self.options.verify:
+                    self._verify(by_name, result)
+            elif self.job.constraints:
+                result.restore_script = str(self.job.restore_script)
+                result.issues.append(Issue("warning", "-", "foreign keys stay suspended until the job is "
+                                                           "resumed and completes"))
             self._finish(result)
+        result.finished = dt.datetime.now().isoformat(timespec="seconds")
         return result
+
+    def validate(self) -> tuple[list[Issue], dict[str, Strategy]]:
+        """Preflight only: nothing is written."""
+        with create_adapter(self.config) as adapter:
+            _, _, issues, strategies = self._check(adapter, "")
+        return issues, strategies
+
+    def _check(
+        self, adapter: Adapter, resume_id: str
+    ) -> tuple[list[Table], Relations | None, list[Issue], dict[str, Strategy]]:
+        tables, relations = self._analyse(adapter)
+        issues, strategies = preflight(
+            adapter, tables, self.plan, self.options, resume_id, set(self.shapes)
+        )
+        issues += self._local_job_warnings(resume_id)
+        if relations is not None:
+            issues += [Issue("error", t, m) for t, m in relations.errors]
+            issues += [Issue("warning", t, m) for t, m in relations.warnings]
+        return tables, relations, issues, strategies
+
+    # -- foreign keys -----------------------------------------------------------
+    def _analyse(self, adapter: Adapter) -> tuple[list[Table], Relations | None]:
+        """Load the tables of the plan, adding the columns linked to it by foreign keys."""
+        resumed = self.job is not None
+        foreign_keys = adapter.foreign_keys() if self.options.mask_foreign_keys and not resumed else []
+        schemas = {t.schema for t in self.plan.tables}
+        schemas |= {s for fk in foreign_keys for s in (fk.schema, fk.ref_schema)}
+        tables = adapter.list_tables(sorted(schemas)) if schemas else []
+        if resumed:  # the plan and shapes were fixed when the job started
+            assert self.job is not None
+            self.shapes = {(s, t, c): Column(**shape) for s, t, c, shape in self.job.shapes}
+            self.linked = bool(self.shapes)
+            return tables, None
+        if not self.options.mask_foreign_keys:
+            return tables, None
+        relations = expand(self.plan, tables, foreign_keys)
+        self.plan, self.shapes = relations.plan, relations.shapes
+        self.linked = bool(relations.linked)
+        return tables, relations
+
+    def _record_constraints(self, adapter: Adapter, constraints: list[ForeignKeyRef]) -> None:
+        """Note how to restore each constraint. Saved with the job before anything is changed."""
+        assert self.job is not None
+        records = []
+        for fk in constraints:
+            suspend, restore = adapter.suspend_statement(fk)
+            records.append({"fk": asdict(fk), "suspend": suspend, "restore": restore})
+        adapter.rollback()
+        self.job.constraints = records
+
+    def _suspend(self, adapter: Adapter, issues: list[Issue], new_job: bool) -> None:
+        assert self.job is not None
+        changes = [r for r in self.job.constraints if r["suspend"]]
+        if not changes:
+            return
+        self.job.restore_script.write_text(
+            f"-- DB Masker job {self.job.job_id}: restores the suspended foreign keys\n"
+            + "".join(f"{r['restore']};\n" for r in changes),
+            encoding="utf-8",
+        )
+        try:
+            for record in changes:
+                if adapter.constraint_active(ForeignKeyRef(**record["fk"])):
+                    adapter.execute(record["suspend"])
+            adapter.commit()
+        except Exception as exc:
+            adapter.rollback()
+            if new_job:  # nothing is masked yet: put back what DDL auto-commit left behind
+                if not self._restore_constraints(adapter):
+                    self.job.delete()
+                    self.job.restore_script.unlink(missing_ok=True)
+            raise PreflightError(
+                [Issue("error", "-", f"could not suspend a foreign key: {_first_line(exc)}")]
+            ) from exc
+        issues.append(Issue("warning", "-", f"{len(changes)} foreign key(s) suspended during the job; "
+                                            f"restore script: {self.job.restore_script}"))
+
+    def _restore_constraints(self, adapter: Adapter) -> list[str]:
+        assert self.job is not None
+        failures = []
+        for record in self.job.constraints:
+            if not record["restore"]:
+                continue
+            fk = ForeignKeyRef(**record["fk"])
+            try:
+                if not adapter.constraint_active(fk):
+                    adapter.execute(record["restore"])
+                adapter.commit()
+            except Exception as exc:
+                adapter.rollback()
+                failures.append(f"{fk.schema}.{fk.table} {fk.name}: {_first_line(exc)}")
+        return failures
+
+    def _restore(self, result: JobResult) -> None:
+        assert self.job is not None
+        if not any(r["restore"] for r in self.job.constraints):
+            return
+        try:
+            with create_adapter(self.config) as adapter:
+                failures = self._restore_constraints(adapter)
+        except Exception as exc:
+            failures = [_first_line(exc)]
+        if failures:
+            result.constraint_error = "; ".join(failures)
+            result.restore_script = str(self.job.restore_script)
+            log.error("could not restore foreign keys: %s", result.constraint_error)
+
+    # -- checks -------------------------------------------------------------------
+    def _column(self, table: Table, column: str) -> Column:
+        return self.shapes.get((table.schema, table.name, column)) or table.column(column)
+
+    def _stop_if_cancelled(self) -> None:
+        if self.cancel.is_set():
+            raise Cancelled
+
+    def _check_collisions(self, by_name: dict, issues: list[Issue]) -> None:
+        """Refuse, before the first write, masking that would break a unique column half way."""
+        assert self.job is not None
+        errors = []
+        for plan in self.plan.tables:
+            table = by_name[(plan.schema, plan.table)]
+            single = {k.columns[0] for k in table.unique_keys if len(k.columns) == 1}
+            for rule in plan.rules:
+                if rule.column not in single or rule.method == "nullify":
+                    continue
+                self.progress(TableProgress(plan.full_name, "waiting", message=f"checking {rule.column}"))
+                masker = Masker(rule, self._column(table, rule.column), self.secret)
+                with create_adapter(self.config) as reader, create_adapter(self.config) as lookup:
+                    found = predict_collisions(
+                        reader, lookup, table, rule.column, masker, self._stop_if_cancelled
+                    )
+                if found:
+                    errors.append(Issue("error", plan.full_name, (
+                        f"{rule.column}: '{rule.method}' would produce values that other rows already "
+                        "hold, violating the unique constraint. Use Keyed hash or Fake email")))
+        if errors:
+            raise PreflightError(issues + errors)
+
+    def _sample_originals(self, by_name: dict, strategies: dict[str, Strategy]) -> None:
+        """Fingerprint some originals of each table that has not been written to yet."""
+        assert self.job is not None
+        with create_adapter(self.config) as adapter:
+            for plan in self.plan.tables:
+                name = plan.full_name
+                if name in self.job.samples or name in self.job.tables:
+                    continue
+                strategy = strategies[name]
+                masked = {r.column for r in plan.rules}
+                key = strategy.key_columns if strategy.mode == "key" else []
+                self.job.samples[name] = sample_digests(
+                    adapter, by_name[(plan.schema, plan.table)], [r.column for r in plan.rules],
+                    [] if masked & set(key) else key, self.secret,
+                )
+                adapter.rollback()
+        self.job.save()
+
+    def _verify(self, by_name: dict, result: JobResult) -> None:
+        assert self.job is not None
+        try:
+            with create_adapter(self.config) as adapter:
+                for plan in self.plan.tables:
+                    table = by_name[(plan.schema, plan.table)]
+                    samples = self.job.samples.get(plan.full_name, {})
+                    for rule in plan.rules:
+                        self.progress(TableProgress(plan.full_name, "verifying", message=rule.column))
+                        result.checks.append(verify_column(
+                            adapter, table, rule.column, rule.method, samples.get(rule.column, {}),
+                            self.secret, self._stop_if_cancelled,
+                        ))
+                    self.progress(TableProgress(plan.full_name, "done", table.row_estimate, table.row_estimate))
+                for record in self.job.constraints:
+                    result.checks.append(verify_reference(adapter, ForeignKeyRef(**record["fk"])))
+        except Cancelled:
+            result.checks.append(Check("-", "-", "verification", "info", "cancelled by the user"))
+        except Exception as exc:  # the data is masked: report that it could not be proven
+            log.error("verification failed: %s", _first_line(exc))
+            result.checks.append(Check("-", "-", "verification", "fail", f"did not finish: {_first_line(exc)}"))
 
     def _local_job_warnings(self, current_job: str) -> list[Issue]:
         """Unfinished jobs without a checkpoint table are only visible on this computer."""
@@ -230,9 +443,10 @@ class JobRunner:
     def _finish(self, result: JobResult) -> None:
         assert self.job is not None
         statuses = {t.status for t in result.tables}
-        if statuses <= {"done"}:
+        if statuses <= {"done"} and not result.constraint_error:
             self.job.status = "completed"
             self.job.secret = ""  # the key is not needed any more
+            self.job.samples = {}
             if self.db_checkpoints:
                 try:
                     with create_adapter(self.config) as adapter:
@@ -254,7 +468,7 @@ class JobRunner:
         adapter: Adapter | None = None
         try:
             columns = [r.column for r in plan.rules]
-            maskers = [Masker(r, table.column(r.column), self.secret) for r in plan.rules]
+            maskers = [Masker(r, self._column(table, r.column), self.secret) for r in plan.rules]
             if self.options.dry_run:
                 adapter = self._open()
                 self._preview(adapter, table, columns, maskers, result)
@@ -280,6 +494,8 @@ class JobRunner:
         adapter = create_adapter(self.config)
         adapter.connect()
         adapter.set_lock_timeout(self.options.lock_timeout_s)
+        if self.linked:
+            adapter.allow_reference_updates()
         return adapter
 
     @staticmethod

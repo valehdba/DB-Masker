@@ -71,7 +71,7 @@ emulated): 10,000 to 25,000 rows/s with about 50 MB of client memory. Your numbe
 
 ## Preflight refuses plans that would fail half way
 
-Masked foreign key or referenced columns, `NOT NULL` columns set to NULL, unique columns with a
+Masked foreign key or referenced columns (unless foreign key masking is on), `NOT NULL` columns set to NULL, unique columns with a
 method that would create duplicates, methods that do not fit the column type, generated columns,
 and tables with an unfinished job. It warns about triggers and temporal tables.
 
@@ -130,12 +130,41 @@ steps for your engine when a job finishes. Then scan again and test the applicat
 
 - Binary, JSON, XML and array columns are not scanned; they can only be set to NULL.
 - The scanner samples rows and uses heuristics. It can miss data: review the schema yourself.
-- Foreign key columns cannot be masked while the constraint is enabled.
+- Foreign key masking needs a method that keeps values distinct (keyed hash, fake email, format
+  preserving, phone, Turkish ID) and columns of the same data type.
+- A unique column is refused when format preserving masking would collide with existing values;
+  this is common for short or dense keys. The check does not cover multi-column unique keys.
+- Verification works on a sample of up to 1000 rows per table. It is evidence, not proof.
+- Foreign keys that are already disabled are not followed.
 - Oracle: waits on rows locked by another session are not time limited. Mask an idle copy.
 - SQL Server: Windows authentication is implemented but not tested; certificate verification is
   not available (encryption can be required).
 - Tested against PostgreSQL 14 and 17, MySQL 8.0, SQL Server 2022 and Oracle 23ai Free.
   MariaDB and older Oracle or SQL Server releases are not tested.
+
+## Foreign keys and verification
+
+**Mask foreign key columns together** (`--mask-foreign-keys`) adds every column linked to a
+planned column to the plan, with the same method and size limits, so references stay valid.
+
+| Engine | During the job | Privilege needed |
+|---|---|---|
+| PostgreSQL | constraint is dropped, then re-created from its own definition | owner of the referencing table |
+| Oracle | `DISABLE` / `ENABLE` (`VALIDATE` state kept) | owner, or `ALTER ANY TABLE` |
+| SQL Server | `NOCHECK` / `WITH CHECK CHECK` (trust state kept) | `ALTER` on the referencing table |
+| MySQL | `foreign_key_checks = 0` for the masking sessions only | no schema change |
+
+While a job is unfinished, the constraints stay suspended, and applications writing to these
+tables are not checked. Resume the job to restore them.
+
+**Rollback:** before anything changes, the restore statements are saved to
+`jobs/<job id>.restore.sql` in the application data folder. Run that file by hand if a job is
+discarded or cannot be completed (it can fail while the tables are partly masked). The masked
+values themselves cannot be rolled back: restore the copy from backup.
+
+After masking, the job **verifies** the result (`--no-verify` to skip): sampled rows no longer
+hold their original value, nulled columns are empty, and suspended references have no orphans.
+Only keyed fingerprints of the originals are stored, and they are deleted when the job completes.
 
 ## Development
 

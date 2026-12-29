@@ -89,6 +89,15 @@ def export_job(result, path: str | Path, source: str = "") -> None:
     if result.issues:
         body += "<h2>Preflight</h2>" + _table(["Level", "Table", "Message"],
                                               [[i.level, i.table, i.message] for i in result.issues])
+    if result.constraint_error:
+        body += (f"<h2 class='High'>Foreign keys were not restored</h2><p>{html.escape(result.constraint_error)}"
+                 f"<br>Restore script: {html.escape(result.restore_script)}</p>")
+    if result.checks:
+        verdict = "passed" if result.verified else "FAILED"
+        body += f"<h2>Verification {verdict}</h2>" + _table(
+            ["Result", "Table", "Column", "Check", "Detail"],
+            [[c.status, c.table, c.column, c.name, c.detail] for c in result.checks],
+        )
     body += "<h2>Before you share the masked database</h2><ul>"
     body += "".join(f"<li>{html.escape(a)}</li>" for a in result.advice) + "</ul>"
     path.write_text(_page("Data masking run report", body), encoding="utf-8")

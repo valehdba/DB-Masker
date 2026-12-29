@@ -9,7 +9,7 @@ from typing import Any
 import pymssql
 
 from dbmasker.db.base import PH, TEMP_KEY_COLUMN, Adapter, build_tables
-from dbmasker.models import Column, ServerInfo, Table
+from dbmasker.models import Column, ForeignKeyRef, ServerInfo, Table
 
 _KINDS = {
     "char": "string", "varchar": "string", "nchar": "string", "nvarchar": "string",
@@ -145,17 +145,7 @@ class MSSQLAdapter(Adapter):
             f"WHERE {scope} ORDER BY s.name, t.name, i.name, ic.key_ordinal",
             params,
         )
-        fks = self.query(
-            "SELECT s.name, t.name, f.name, c.name, rs.name, rt.name, rc.name FROM sys.foreign_keys f "
-            "JOIN sys.foreign_key_columns fc ON fc.constraint_object_id = f.object_id "
-            "JOIN sys.tables t ON t.object_id = f.parent_object_id "
-            "JOIN sys.schemas s ON s.schema_id = t.schema_id "
-            "JOIN sys.columns c ON c.object_id = t.object_id AND c.column_id = fc.parent_column_id "
-            "JOIN sys.tables rt ON rt.object_id = f.referenced_object_id "
-            "JOIN sys.schemas rs ON rs.schema_id = rt.schema_id "
-            "JOIN sys.columns rc ON rc.object_id = rt.object_id AND rc.column_id = fc.referenced_column_id "
-            "WHERE f.is_disabled = 0 ORDER BY 1, 2, 3, fc.constraint_column_id"
-        )
+        fks = self._foreign_key_rows()
         triggers = self.query(
             f"SELECT s.name, t.name, tr.name {base} JOIN sys.triggers tr ON tr.parent_id = t.object_id "
             f"AND tr.is_disabled = 0 WHERE {scope}",
@@ -172,6 +162,37 @@ class MSSQLAdapter(Adapter):
             table.temporal = (table.schema, table.name) in temporal
         self.rollback()
         return tables
+
+    def _foreign_key_rows(self) -> list[tuple]:
+        return self.query(
+            "SELECT s.name, t.name, f.name, c.name, rs.name, rt.name, rc.name FROM sys.foreign_keys f "
+            "JOIN sys.foreign_key_columns fc ON fc.constraint_object_id = f.object_id "
+            "JOIN sys.tables t ON t.object_id = f.parent_object_id "
+            "JOIN sys.schemas s ON s.schema_id = t.schema_id "
+            "JOIN sys.columns c ON c.object_id = t.object_id AND c.column_id = fc.parent_column_id "
+            "JOIN sys.tables rt ON rt.object_id = f.referenced_object_id "
+            "JOIN sys.schemas rs ON rs.schema_id = rt.schema_id "
+            "JOIN sys.columns rc ON rc.object_id = rt.object_id AND rc.column_id = fc.referenced_column_id "
+            "WHERE f.is_disabled = 0 ORDER BY 1, 2, 3, fc.constraint_column_id"
+        )
+
+    def _foreign_key_flags(self, fk: ForeignKeyRef) -> tuple:
+        return self.query(
+            "SELECT f.is_disabled, f.is_not_trusted FROM sys.foreign_keys f "
+            "JOIN sys.tables t ON t.object_id = f.parent_object_id "
+            "JOIN sys.schemas s ON s.schema_id = t.schema_id "
+            f"WHERE s.name = {PH} AND t.name = {PH} AND f.name = {PH}",
+            (fk.schema, fk.table, fk.name),
+        )[0]
+
+    def suspend_statement(self, fk: ForeignKeyRef) -> tuple[str, str]:
+        target = f"ALTER TABLE {self.qualified(fk.schema, fk.table)}"
+        name = self.quote(fk.name)
+        check = "" if self._foreign_key_flags(fk)[1] else "WITH CHECK "  # keep the trust state
+        return f"{target} NOCHECK CONSTRAINT {name}", f"{target} {check}CHECK CONSTRAINT {name}"
+
+    def constraint_active(self, fk: ForeignKeyRef) -> bool:
+        return not self._foreign_key_flags(fk)[0]
 
     def sample_rows(self, table: Table, columns: Sequence[str], limit: int) -> list[tuple]:
         select_list = ", ".join(self.quote(c) for c in columns)

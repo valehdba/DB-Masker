@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.0
+
+### Added
+- Foreign key masking: linked columns are masked identically; constraints are suspended and
+  restored, with a restore script written first (`--mask-foreign-keys`).
+- Verification after masking, shown in the application and in run reports (`--no-verify`).
+
+### Fixed
+- Masking a unique column could fail half way when a new value equalled another row's old value.
+  Such a plan is now refused before anything is written.
+
 ## 1.0.0
 
 First release: discovery, masking and resumable execution for PostgreSQL, Oracle, SQL Server

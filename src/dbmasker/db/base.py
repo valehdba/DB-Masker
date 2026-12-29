@@ -11,7 +11,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator, Sequence
 from typing import Any
 
-from dbmasker.models import Column, ConnectionConfig, ServerInfo, Table
+from dbmasker.models import Column, ConnectionConfig, ForeignKeyRef, ServerInfo, Table
 
 log = logging.getLogger("dbmasker.db")
 
@@ -123,6 +123,83 @@ class Adapter(ABC):
 
     def count_rows(self, schema: str, table: str) -> int:
         return int(self.query(f"SELECT COUNT(*) FROM {self.qualified(schema, table)}")[0][0])
+
+    # -- foreign keys -----------------------------------------------------------
+    @abstractmethod
+    def _foreign_key_rows(self) -> list[tuple]:
+        """``(schema, table, constraint, column, ref_schema, ref_table, ref_column)`` in order."""
+
+    def foreign_keys(self) -> list[ForeignKeyRef]:
+        """Every enforced foreign key visible to this user, whatever its schema."""
+        found: dict[tuple[str, str, str], ForeignKeyRef] = {}
+        for schema, table, name, column, ref_schema, ref_table, ref_column in self._foreign_key_rows():
+            fk = found.setdefault(
+                (schema, table, name), ForeignKeyRef(schema, table, name, [], ref_schema, ref_table, [])
+            )
+            fk.columns.append(column)
+            fk.ref_columns.append(ref_column)
+        self.rollback()
+        return list(found.values())
+
+    def suspend_statement(self, fk: ForeignKeyRef) -> tuple[str, str]:
+        """``(suspend, restore)`` SQL. Empty strings when no schema change is needed."""
+        return "", ""
+
+    def constraint_active(self, fk: ForeignKeyRef) -> bool:
+        return True
+
+    def allow_reference_updates(self) -> None:  # noqa: B027
+        """Session setting that lets linked columns be updated one table at a time."""
+
+    def count_orphans(self, fk: ForeignKeyRef) -> int:
+        join = " AND ".join(
+            f"p.{self.quote(r)} = c.{self.quote(c)}"
+            for c, r in zip(fk.columns, fk.ref_columns, strict=True)
+        )
+        filled = " AND ".join(f"c.{self.quote(c)} IS NOT NULL" for c in fk.columns)
+        sql = (
+            f"SELECT COUNT(*) FROM {self.qualified(fk.schema, fk.table)} c WHERE {filled} AND NOT EXISTS "
+            f"(SELECT 1 FROM {self.qualified(fk.ref_schema, fk.ref_table)} p WHERE {join})"
+        )
+        return int(self.query(sql)[0][0])
+
+    # -- whole-column checks ----------------------------------------------------
+    def _stream_cursor(self) -> Any:
+        return self.conn.cursor()
+
+    def stream_column(self, table: Table, column: str, size: int) -> Iterator[list[Any]]:
+        for rows in self.stream_columns(table, [column], size):
+            yield [row[0] for row in rows]
+
+    def stream_columns(self, table: Table, columns: Sequence[str], size: int) -> Iterator[list[tuple]]:
+        """All rows of some columns in bounded memory. The connection is busy until it ends."""
+        cursor = self._stream_cursor()
+        try:
+            select_list = ", ".join(self.quote(c) for c in columns)
+            cursor.execute(f"SELECT {select_list} FROM {self.qualified(table.schema, table.name)}")
+            while True:
+                rows = cursor.fetchmany(size)
+                if not rows:
+                    return
+                yield [tuple(row) for row in rows]
+        finally:
+            try:
+                cursor.close()
+            except Exception:
+                log.debug("cursor close failed", exc_info=True)
+
+    def values_present(self, table: Table, column: str, values: Sequence[Any]) -> list[Any]:
+        if not values:
+            return []
+        marks = ", ".join(self._key_mark(table, column) for _ in values)
+        name = self.quote(column)
+        sql = f"SELECT {name} FROM {self.qualified(table.schema, table.name)} WHERE {name} IN ({marks})"
+        return [row[0] for row in self.query(sql, values)]
+
+    def count_not_null(self, table: Table, column: str) -> int:
+        return int(self.query(
+            f"SELECT COUNT({self.quote(column)}) FROM {self.qualified(table.schema, table.name)}"
+        )[0][0])
 
     # -- keyset batching --------------------------------------------------------
     def _key_mark(self, table: Table, column: str) -> str:
