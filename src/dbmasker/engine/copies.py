@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import logging
 import re
 
 from dbmasker.db.base import Adapter
+from dbmasker.errors import safe_error
 from dbmasker.models import MaskPlan, Table
-
-log = logging.getLogger("dbmasker.copies")
 
 _COPY_WORDS = {"bak", "backup", "bkp", "old", "copy", "hist", "history", "audit", "log", "archive",
                "arch", "tmp", "temp", "stg", "staging", "snapshot", "orig"}
@@ -46,12 +44,12 @@ def lookalike_tables(tables: list[Table], plan: MaskPlan) -> list[tuple[str, str
 
 
 def find_copies(adapter: Adapter, plan: MaskPlan) -> list[tuple[str, str]]:
-    """``(table of the plan, warning)``. A check the user may not run is skipped, not fatal."""
+    """``(table of the plan, warning)``. A check this account may not run is reported as unknown."""
     found: list[tuple[str, str]] = []
     try:
         found += lookalike_tables(adapter.list_tables(None), plan)
     except Exception as exc:
-        log.warning("could not list tables for copy detection: %s", type(exc).__name__)
+        found.append(("-", f"UNKNOWN whether other tables hold copies: {safe_error(exc)}"))
     adapter.rollback()
     for item in plan.tables:
         columns = [r.column for r in item.rules]
@@ -59,6 +57,7 @@ def find_copies(adapter: Adapter, plan: MaskPlan) -> list[tuple[str, str]]:
             try:
                 found += [(item.full_name, m) for m in check(item.schema, item.table, columns)]
             except Exception as exc:
-                log.debug("copy check %s unavailable: %s", check.__name__, type(exc).__name__)
+                found.append((item.full_name, f"UNKNOWN: {check.__name__.strip('_').replace('_', ' ')} could not be "
+                                              f"checked for copies: {safe_error(exc)}"))
             adapter.rollback()
     return found

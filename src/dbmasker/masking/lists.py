@@ -11,6 +11,7 @@ import io
 from pathlib import Path
 
 from dbmasker.appdirs import sub_dir
+from dbmasker.errors import InputError
 
 MAX_LIST_ITEMS = 1_000_000
 
@@ -59,7 +60,7 @@ def parse_list(text: str, column: str | int | None = None) -> list[str]:
             return []
         if isinstance(column, str):
             if column not in rows[0]:
-                raise ValueError(f"Column '{column}' not found in CSV header")
+                raise InputError(f"Column '{column}' not found in CSV header")
             index, rows = rows[0].index(column), rows[1:]
         else:
             index = column
@@ -77,7 +78,7 @@ def load_file(path: str | Path, column: str | int | None = None) -> list[str]:
         column = 0
     values = parse_list(text, column)
     if not values:
-        raise ValueError(f"No values found in {path}")
+        raise InputError(f"No values found in {path}")
     return values
 
 
@@ -88,7 +89,7 @@ def user_list_names() -> list[str]:
 def save_user_list(name: str, values: list[str]) -> str:
     safe = "".join(ch for ch in name if ch.isalnum() or ch in "-_ ").strip()
     if not safe or safe in BUILTIN:
-        raise ValueError("Choose a different list name")
+        raise InputError("Choose a different list name")
     (sub_dir("lists") / f"{safe}.txt").write_text("\n".join(values) + "\n", encoding="utf-8")
     return safe
 
@@ -107,4 +108,4 @@ def resolve(name: str) -> list[str]:
         return load_file(saved)
     if Path(name).is_file():
         return load_file(name)
-    raise ValueError(f"Sample list not found: {name}")
+    raise InputError(f"Sample list not found: {name}")

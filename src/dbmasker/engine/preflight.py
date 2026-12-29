@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from dbmasker.db.base import TEMP_KEY_COLUMN, Adapter
 from dbmasker.engine.split import table_of
+from dbmasker.errors import safe_error
 from dbmasker.masking.methods import METHODS, Masker, MaskingError
 from dbmasker.models import JobOptions, MaskPlan, Table, TablePlan
 
@@ -15,6 +16,7 @@ class Issue:
     level: str  # error | warning
     table: str
     message: str
+    kind: str = ""  # target | safety | plan | coverage: decides the exit code
 
     def __str__(self) -> str:
         return f"[{self.level.upper()}] {self.table}: {self.message}"
@@ -89,7 +91,7 @@ def _check_table(
             if rule.method == "fixed":
                 masker("x")
         except (MaskingError, ValueError, OSError) as exc:
-            error(f"{rule.column}: {exc}")
+            error(f"{rule.column}: {safe_error(exc)}")
         if column.max_length is not None and column.max_length < 8 and method.unique_safe is False:
             if rule.method in ("first_name", "last_name", "full_name", "city", "address", "company"):
                 warn(f"{rule.column}: only {column.max_length} characters, values will be truncated")
@@ -109,13 +111,13 @@ def _check_table(
             if risky and len(key.columns) == 1:
                 error(f"{rule.column}: unique index {key.name} would be violated by '{method.label}', "
                       "use Format preserving, Keyed hash or Fake email")
-            elif risky:
-                warn(f"{rule.column}: part of unique index {key.name}, duplicates are possible")
-            elif len(key.columns) == 1 and rule.method != "nullify":
-                warn(f"{rule.column}: unique column, a collision check runs before anything is written")
-            elif len(key.columns) > 1 and rule.method in ("format_preserving", "phone", "tckn"):
-                warn(f"{rule.column}: part of multi-column unique index {key.name}, which the collision "
-                     "check does not cover: Keyed hash is safer")
+            elif len(key.columns) > 1 or rule.method != "nullify":
+                warn(f"{rule.column}: part of unique index {key.name}, a collision check runs before anything "
+                     "is written")
+    for index in table.special_indexes:
+        if not index.columns or masked & set(index.columns):
+            error(f"unique index {index.name} ({index.reason}) cannot be evaluated before masking: drop it on the "
+                  "copy, or leave its columns out")
     if table.triggers:
         warn(f"UPDATE triggers will fire and may copy original values: {', '.join(table.triggers)}")
     if table.temporal:
@@ -144,8 +146,7 @@ def preflight(
     try:
         pending = adapter.pending_checkpoints()
     except Exception as exc:
-        reason = str(exc).strip().splitlines()[0]
-        issues.append(Issue("warning", "-", f"checkpoint table is not readable by this user: {reason}"))
+        issues.append(Issue("warning", "-", f"checkpoint table is not readable by this user: {safe_error(exc)}"))
         adapter.rollback()
         pending = []
     planned = {t.full_name for t in plan.tables}

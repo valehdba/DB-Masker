@@ -11,6 +11,8 @@ from pathlib import Path
 
 import oracledb
 
+from dbmasker.errors import InputError, safe_error
+
 ENV_VAR = "DBMASKER_ORACLE_CLIENT"
 _LIBRARY = {"win32": "oci.dll", "darwin": "libclntsh.dylib"}.get(sys.platform, "libclntsh.so")
 _lock = threading.Lock()
@@ -77,6 +79,5 @@ def enable(lib_dir: str = "") -> None:
                 with _dll_search(lib_dir):
                     oracledb.init_oracle_client(lib_dir=lib_dir or None)
         except oracledb.Error as exc:
-            reason = str(exc).strip().splitlines()[0]
-            raise ValueError(f"{HELP}\n\nOracle Client could not be loaded "
-                             f"from '{lib_dir or 'the system path'}': {reason}") from exc
+            raise InputError(f"{HELP}\n\nOracle Client could not be loaded "
+                             f"from '{lib_dir or 'the system path'}': {safe_error(exc)}") from exc

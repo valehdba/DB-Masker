@@ -8,7 +8,8 @@ from typing import Any
 import psycopg
 
 from dbmasker.db.base import PH, Adapter, build_tables
-from dbmasker.models import Column, ForeignKeyRef, ServerInfo, Table
+from dbmasker.db.checks import BLOCK, NOT_APPLICABLE, PASS, Capability, Identity
+from dbmasker.models import Column, ForeignKeyRef, ServerInfo, SpecialIndex, Table
 
 _KINDS = {
     "text": "string", "varchar": "string", "bpchar": "string", "name": "string", "citext": "string",
@@ -71,6 +72,97 @@ class PostgresAdapter(Adapter):
             privilege_label="SUPERUSER" if row[3] else "normal role", can_create_table=bool(row[4]),
         )
 
+    def identity(self) -> Identity:
+        # the system identifier is copied by physical clones, so the answering address counts too
+        row = self.query(
+            "SELECT (SELECT system_identifier::text FROM pg_control_system()), current_database(), "
+            "(SELECT oid::text FROM pg_database WHERE datname = current_database()), "
+            "COALESCE(host(inet_server_addr()), 'local socket'), COALESCE(inet_server_port()::text, "
+            "current_setting('port')), pg_is_in_recovery(), current_setting('transaction_read_only'), "
+            "current_setting('server_version')"
+        )[0]
+        self.rollback()
+        return Identity(
+            self.engine, {"system_identifier": row[0], "database": row[1], "database_oid": row[2]},
+            {"address": row[3], "port": row[4]}, "replica" if row[5] else "primary", row[6] == "off",
+            version=row[7],
+        )
+
+    def denied_tables(self, schemas: Sequence[str] | None = None) -> list[tuple[str, str]]:
+        where, params = "", []
+        if schemas:
+            where, params = f" AND n.nspname = ANY({PH})", [list(schemas)]
+        rows = self.query(
+            "SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE c.relkind IN ('r','p') AND NOT c.relispartition AND n.nspname NOT LIKE 'pg\\_%' "
+            "AND n.nspname <> 'information_schema' AND NOT (has_schema_privilege(n.oid, 'USAGE') "
+            f"AND has_table_privilege(c.oid, 'SELECT')){where} ORDER BY 1, 2", params)
+        self.rollback()
+        return rows
+
+    def visibility_checks(self) -> list:
+        return [self._check_row_visibility]
+
+    def write_checks(self) -> list:
+        return [self._check_triggers, self._check_partition_key, self._check_inheritance,
+                self._check_publications, self._check_materialized_views]
+
+    def database_checks(self) -> list:
+        return [self._check_replication]
+
+    def _check_row_visibility(self, table: Table) -> Capability:
+        name = self.qualified(table.schema, table.name)
+        secured = self.query(f"SELECT relrowsecurity FROM pg_class WHERE oid = {PH}::regclass", (name,))[0][0]
+        if not secured:
+            return Capability("row_visibility", PASS, "no row level security")
+        self.execute("SET LOCAL row_security = off")  # makes a filtered read an error instead of a subset
+        try:
+            self.query(f"SELECT 1 FROM {name} LIMIT 1")
+        except psycopg.errors.InsufficientPrivilege:
+            return Capability("row_visibility", BLOCK, "row level security hides rows from this account")
+        return Capability("row_visibility", PASS, "row level security does not filter this account")
+
+    def _check_triggers(self, table: Table, columns: Sequence[str]) -> Capability:
+        rows = self.query(  # including triggers of single partitions
+            "SELECT tg.tgname FROM pg_trigger tg WHERE NOT tg.tgisinternal AND tg.tgenabled <> 'D' "
+            f"AND tg.tgrelid IN (SELECT {PH}::regclass::oid UNION SELECT relid FROM pg_partition_tree({PH}::regclass))",
+            [self.qualified(table.schema, table.name)] * 2)
+        return self._found("triggers", [r[0] for r in rows],
+                           "triggers may copy original values elsewhere, disable them on the copy",
+                           "no enabled trigger")
+
+    def _check_inheritance(self, table: Table, columns: Sequence[str]) -> Capability:
+        if table.partitioned:
+            return Capability("inheritance", NOT_APPLICABLE, "declarative partitioning")
+        rows = self.query(f"SELECT inhrelid::regclass::text FROM pg_inherits WHERE inhparent = {PH}::regclass",
+                          (self.qualified(table.schema, table.name),))
+        return self._found("inheritance", [r[0] for r in rows],
+                           "keys are not unique across child tables, mask them one by one", "no child tables")
+
+    def _check_publications(self, table: Table, columns: Sequence[str]) -> Capability:
+        rows = self.query(
+            "SELECT DISTINCT p.pubname FROM pg_publication_tables p "
+            "JOIN pg_namespace n ON n.nspname = p.schemaname "
+            "JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = p.tablename "
+            f"WHERE c.oid IN (SELECT {PH}::regclass::oid UNION SELECT relid FROM pg_partition_tree({PH}::regclass))",
+            [self.qualified(table.schema, table.name)] * 2)
+        return self._found("publications", [r[0] for r in rows], "changes are sent to subscribers",
+                           "not published")
+
+    def _check_materialized_views(self, table: Table, columns: Sequence[str]) -> Capability:
+        return self._found("materialized_views", self._materialized_views(table.schema, table.name, columns),
+                           "copies keep original values", "no materialized view reads this table")
+
+    def _check_replication(self) -> Capability:
+        slots, senders, subscriptions = self.query(
+            "SELECT (SELECT COUNT(*) FROM pg_replication_slots), (SELECT COUNT(*) FROM pg_stat_replication), "
+            "(SELECT COUNT(*) FROM pg_subscription s JOIN pg_database d ON d.oid = s.subdbid "
+            "WHERE d.datname = current_database())")[0]
+        names = [f"{count} {what}" for count, what in (
+            (slots, "replication slot(s)"), (senders, "connected standby or subscriber(s)"),
+            (subscriptions, "subscription(s)")) if count]
+        return self._found("replication", names, "this server is part of a replication setup", "no replication")
+
     def default_schema(self) -> str:
         return self.query("SELECT current_schema()")[0][0]
 
@@ -103,17 +195,18 @@ class PostgresAdapter(Adapter):
             "information_schema._pg_char_max_length(a.atttypid, a.atttypmod), "
             "information_schema._pg_numeric_precision(a.atttypid, a.atttypmod), "
             "information_schema._pg_numeric_scale(a.atttypid, a.atttypmod), "
-            "a.attgenerated <> '' OR a.attidentity = 'a' "
+            "a.attgenerated <> '' OR a.attidentity = 'a', col_description(c.oid, a.attnum) "
             f"{base} JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped "
             "JOIN pg_type t ON t.oid = a.atttypid LEFT JOIN pg_type bt ON bt.oid = NULLIF(t.typbasetype, 0) "
             f"WHERE {scope} ORDER BY n.nspname, c.relname, a.attnum",
             params,
         ):
-            schema, table, name, data_type, type_name, nullable, length, precision, scale, generated = row
+            schema, table, name, data_type, type_name, nullable, length, precision, scale, generated, comment = row
             columns.append((schema, table, Column(
                 name=name, data_type=data_type, kind=_KINDS.get(type_name, "other"), nullable=nullable,
                 max_length=length, precision=precision, scale=scale, generated=generated,
-                int_max=_INT_MAX.get(type_name),
+                int_max=_INT_MAX.get(type_name), collation="citext_ci_as" if type_name == "citext" else "",
+                comment=comment or "",
             )))
         keys = self.query(
             "SELECT n.nspname, c.relname, ic.relname, i.indisprimary, a.attname "
@@ -142,9 +235,38 @@ class PostgresAdapter(Adapter):
         partitioned = set(
             self.query(f"SELECT n.nspname, c.relname {base} WHERE {scope} AND c.relkind = 'p'", params)
         )
+        part_keys: dict[tuple[str, str], list[str]] = {}
+        for schema, name, column in self.query(
+            f"SELECT n.nspname, c.relname, a.attname {base} JOIN pg_partitioned_table pt ON pt.partrelid = c.oid "
+            f"JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(pt.partattrs::int2[]) WHERE {scope}",
+            params,
+        ):
+            part_keys.setdefault((schema, name), []).append(column)
+        special = self.query(
+            "SELECT n.nspname, c.relname, ic.relname, CASE WHEN i.indisexclusion THEN 'exclusion constraint' "
+            "WHEN i.indpred IS NOT NULL THEN 'filtered index' ELSE 'expression index' END, "
+            "ARRAY(SELECT DISTINCT a.attname::text FROM pg_depend d JOIN pg_attribute a ON a.attrelid = c.oid "
+            "AND a.attnum = d.refobjsubid WHERE d.objid = i.indexrelid AND d.refobjid = c.oid AND d.refobjsubid > 0) "
+            f"{base} JOIN pg_index i ON i.indrelid = c.oid JOIN pg_class ic ON ic.oid = i.indexrelid "
+            "WHERE (i.indisexclusion OR (i.indisunique AND (i.indpred IS NOT NULL OR i.indexprs IS NOT NULL))) "
+            f"AND {scope}",
+            params,
+        )
+        not_distinct: set = set()
+        if self.conn.info.server_version >= 150000:
+            not_distinct = set(self.query(
+                f"SELECT n.nspname, c.relname, ic.relname {base} JOIN pg_index i ON i.indrelid = c.oid "
+                f"JOIN pg_class ic ON ic.oid = i.indexrelid WHERE i.indnullsnotdistinct AND {scope}", params))
         tables = build_tables(columns, keys, fks, triggers, stats)
+        by_name = {(t.schema, t.name): t for t in tables}
+        for schema, name, index, reason, used in special:
+            if (schema, name) in by_name:
+                by_name[(schema, name)].special_indexes.append(SpecialIndex(index, reason, list(used)))
         for table in tables:
             table.partitioned = (table.schema, table.name) in partitioned
+            table.partition_columns = part_keys.get((table.schema, table.name), [])
+            for key in table.unique_keys:
+                key.nulls_equal = (table.schema, table.name, key.name) in not_distinct
         self.rollback()
         return tables
 
@@ -177,6 +299,13 @@ class PostgresAdapter(Adapter):
         name = self.quote(fk.name)
         return f"{target} DROP CONSTRAINT {name}", f"{target} ADD CONSTRAINT {name} {definition}"
 
+    def constraint_state(self, fk: ForeignKeyRef) -> list[str]:
+        return [str(self.query(
+            "SELECT co.convalidated FROM pg_constraint co JOIN pg_class c ON c.oid = co.conrelid "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            f"WHERE n.nspname = {PH} AND c.relname = {PH} AND co.conname = {PH}",
+            (fk.schema, fk.table, fk.name))[0][0])]
+
     def constraint_active(self, fk: ForeignKeyRef) -> bool:
         return bool(self.query(
             "SELECT COUNT(*) FROM pg_constraint co JOIN pg_class c ON c.oid = co.conrelid "
@@ -190,6 +319,13 @@ class PostgresAdapter(Adapter):
         if found is not None and found.kind in ("json", "xml"):
             return f"{self.quote(column)}::text"
         return self.quote(column)
+
+    def partitions(self, table: Table) -> list[str]:
+        return [self.qualified(s, n) for s, n in self.query(
+            "SELECT n.nspname, c.relname FROM pg_partition_tree(\x00::regclass) p JOIN pg_class c ON c.oid = p.relid "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE p.isleaf AND p.relid <> p.parentrelid "
+            "AND p.level > 0 ORDER BY pg_get_expr(c.relpartbound, c.oid), c.relname",
+            (self.qualified(table.schema, table.name),))]
 
     def _prefix_expr(self, table: Table, column: str, chars: int) -> str:
         return f"LEFT({self.quote(column)}::text, {int(chars)})"

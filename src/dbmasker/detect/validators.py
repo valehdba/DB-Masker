@@ -46,6 +46,51 @@ def is_credit_card(value: str) -> bool:
     )
 
 
+AZ_MOBILE = ("10", "50", "51", "55", "60", "70", "77", "99")
+AZ_PREFIXES = (*AZ_MOBILE, "12", "18", "20", "21", "22", "23", "24", "25", "26", "36")
+
+
+def az_number(value: str, prefixes: tuple[str, ...] = AZ_PREFIXES) -> str | None:
+    """``501234567`` for every accepted notation of the number, None when it is not one.
+
+    International (+994, 00994, 994) and national (0) forms only: nine bare digits
+    may be anything, and a leading zero that was lost is not guessed.
+    """
+    text = value.strip()
+    if not re.fullmatch(r"\+?[\d\s().\-]{9,24}", text, re.ASCII):
+        return None
+    digits = re.sub(r"\D", "", text)
+    for lead in ("994",) if text.startswith("+") else ("00994", "994", "0"):
+        rest = digits[len(lead):]
+        if digits.startswith(lead) and len(rest) == 9 and rest.startswith(prefixes):
+            return rest
+    return None
+
+
+def is_az_mobile(value: str) -> bool:
+    return az_number(value, AZ_MOBILE) is not None
+
+
+def is_imei(value: str) -> bool:
+    return len(value) == 15 and value.isdigit() and luhn_ok(value) and len(set(value)) > 2
+
+
+def is_imeisv(value: str) -> bool:
+    return len(value) == 16 and value.isdigit()
+
+
+def is_imsi(value: str) -> bool:
+    return len(value) == 15 and value.isdigit() and value[0] in "234567" and len(set(value)) > 2
+
+
+def is_iccid(value: str) -> bool:
+    return len(value) in (19, 20) and value.isdigit() and value.startswith("89") and luhn_ok(value)
+
+
+def is_eid(value: str) -> bool:
+    return len(value) == 32 and value.isdigit() and value.startswith("89") and int(value) % 97 == 1
+
+
 def is_iban(value: str) -> bool:
     s = value.replace(" ", "").upper()
     if not re.fullmatch(r"[A-Z]{2}\d{2}[A-Z0-9]{11,30}", s):

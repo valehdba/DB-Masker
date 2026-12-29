@@ -6,13 +6,13 @@ import signal
 import threading
 
 import pytest
+from support import ApprovedRunner
 from test_integration import ENGINES, Boom, Db, kill_masking_sessions, options
 
 from dbmasker.db.base import TEMP_KEY_COLUMN
 from dbmasker.engine import helpers, split
 from dbmasker.engine import runner as runner_module
 from dbmasker.engine.preflight import preflight
-from dbmasker.engine.runner import JobRunner
 from dbmasker.engine.state import JobState
 from dbmasker.masking.methods import Masker
 from dbmasker.models import Column, JobOptions, MaskPlan, MaskRule, Table, TablePlan
@@ -127,7 +127,7 @@ def ranges_of(result):
 
 @pytest.mark.parametrize("kind", list(KEYS))
 def test_split_table_is_masked_once(db, kind):
-    runner = JobRunner(db.config, build(db, kind), split_options())
+    runner = ApprovedRunner(db.config, build(db, kind), split_options())
     result = runner.run()
     assert result.ok, (result.tables[0].error, result.checks)
     assert ranges_of(result) and result.tables[0].rows == ROWS
@@ -141,7 +141,7 @@ def test_split_table_is_masked_once(db, kind):
 def test_split_with_a_temporary_key(db):
     if not db.adapter.supports_temp_key:
         pytest.skip("this engine streams row ids instead")
-    runner = JobRunner(db.config, build(db, keyed=False), split_options())
+    runner = ApprovedRunner(db.config, build(db, keyed=False), split_options())
     result = runner.run()
     assert result.ok and ranges_of(result), result.tables[0].error
     assert_masked_once(db, runner)
@@ -153,7 +153,7 @@ def test_split_with_a_temporary_key(db):
 def test_crash_in_several_ranges_then_resume(db, monkeypatch, local_journal, crash):
     plan = build(db)
     if local_journal:
-        monkeypatch.setattr(JobRunner, "_setup_checkpoints", lambda self, a, i: False)
+        monkeypatch.setattr(ApprovedRunner, "_setup_checkpoints", lambda self, a, i: False)
     adapter_class, lock, calls = type(db.adapter), threading.Lock(), {"n": 0}
     real = adapter_class.commit
 
@@ -172,8 +172,8 @@ def test_crash_in_several_ranges_then_resume(db, monkeypatch, local_journal, cra
 
     with monkeypatch.context() as patch:
         patch.setattr(adapter_class, "commit", commit)
-        first = JobRunner(db.config, plan, split_options()).run()
-    assert first.tables[0].status == "failed" and "server went away" in first.tables[0].error
+        first = ApprovedRunner(db.config, plan, split_options()).run()
+    assert first.tables[0].status == "failed" and first.tables[0].error == "Boom"
     assert 0 < first.tables[0].rows < ROWS
 
     adapter = db.adapter
@@ -182,7 +182,7 @@ def test_crash_in_several_ranges_then_resume(db, monkeypatch, local_journal, cra
         assert any("unfinished job" in i.message and i.level == "error" for i in issues)
     job = JobState.load(first.job_id)
     # the ranges are fixed by the first run: other settings must not move them
-    second = JobRunner(db.config, plan, split_options(workers=2, split_rows=0), resume=job)
+    second = ApprovedRunner(db.config, plan, split_options(workers=2, split_rows=0), resume=job)
     result = second.run()
     assert result.ok, (result.tables[0].error, result.checks)
     assert result.tables[0].rows == ROWS
@@ -196,9 +196,9 @@ def test_cancel_and_resume(db):
         if p.rows_done > 1000:
             stop.set()
 
-    first = JobRunner(db.config, plan, split_options(), progress=progress, cancel=stop).run()
+    first = ApprovedRunner(db.config, plan, split_options(), progress=progress, cancel=stop).run()
     assert first.tables[0].status == "cancelled" and 0 < first.tables[0].rows < ROWS
-    second = JobRunner(db.config, plan, split_options(), resume=JobState.load(first.job_id))
+    second = ApprovedRunner(db.config, plan, split_options(), resume=JobState.load(first.job_id))
     assert second.run().ok
     assert_masked_once(db, second)
 
@@ -212,7 +212,7 @@ def test_killed_sessions_are_replaced(db):
             killed.append(p.rows_done)
             kill_masking_sessions(db)
 
-    runner = JobRunner(db.config, plan, split_options(), progress=progress)
+    runner = ApprovedRunner(db.config, plan, split_options(), progress=progress)
     result = runner.run()
     assert killed and "retrying" in statuses
     assert result.ok, (result.tables[0].error, result.checks)
@@ -232,9 +232,9 @@ def test_job_started_unsplit_stays_unsplit(db, monkeypatch):
 
     with monkeypatch.context() as patch:
         patch.setattr(runner_module.JobRunner, "_commit", commit)
-        first = JobRunner(db.config, plan, split_options(split_rows=0)).run()
+        first = ApprovedRunner(db.config, plan, split_options(split_rows=0)).run()
     assert not first.ok
-    second = JobRunner(db.config, plan, split_options(), resume=JobState.load(first.job_id))
+    second = ApprovedRunner(db.config, plan, split_options(), resume=JobState.load(first.job_id))
     result = second.run()
     assert result.ok and not ranges_of(result)
     assert_masked_once(db, second)
@@ -242,5 +242,5 @@ def test_job_started_unsplit_stays_unsplit(db, monkeypatch):
 
 def test_small_tables_are_not_split(db):
     plan = build(db)
-    result = JobRunner(db.config, plan, split_options(split_rows=JobOptions().split_rows)).run()
+    result = ApprovedRunner(db.config, plan, split_options(split_rows=JobOptions().split_rows)).run()
     assert result.ok and not ranges_of(result)

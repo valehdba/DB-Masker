@@ -9,8 +9,10 @@ from typing import Any
 import pymysql
 import pymysql.cursors
 
-from dbmasker.db.base import PH, TEMP_KEY_COLUMN, Adapter, build_tables
-from dbmasker.models import Column, ServerInfo, Table
+from dbmasker.db.base import CHECKPOINT_TABLE, PH, TEMP_KEY_COLUMN, Adapter, build_tables
+from dbmasker.db.checks import BLOCK, PASS, UNKNOWN, Capability, Identity
+from dbmasker.errors import InputError
+from dbmasker.models import Column, ServerInfo, SpecialIndex, Table
 
 _KINDS = {
     "char": "string", "varchar": "string", "tinytext": "string", "text": "string",
@@ -26,6 +28,7 @@ _INT_MAX = {
 }
 _SYSTEM = ("mysql", "sys", "information_schema", "performance_schema")
 _TEMP = "_dbmasker_batch"
+_TRANSACTIONAL = ("INNODB", "NDBCLUSTER", "NDB", "ROCKSDB", "TOKUDB")
 
 
 class MySQLAdapter(Adapter):
@@ -74,10 +77,92 @@ class MySQLAdapter(Adapter):
             notes=[] if database else ["No database selected: enter one to enable crash-safe checkpoints."],
         )
 
+    def identity(self) -> Identity:
+        unknown: list[str] = []
+        version = str(self.query("SELECT VERSION()")[0][0])
+        try:
+            server = str(self.query("SELECT @@server_uuid")[0][0])
+        except pymysql.MySQLError:  # MariaDB has none
+            server = f"server_id {self.query('SELECT @@server_id')[0][0]}"
+        host, port, database, read_only = self.query("SELECT @@hostname, @@port, DATABASE(), @@read_only")[0]
+        try:
+            read_only = read_only or self.query("SELECT @@super_read_only")[0][0]
+        except pymysql.MySQLError:
+            pass  # MariaDB: read_only is the only flag
+        role = "primary"
+        try:
+            for statement in ("SHOW REPLICA STATUS", "SHOW SLAVE STATUS"):
+                try:
+                    if self.query(statement):
+                        role = "replica"
+                    break
+                except pymysql.err.ProgrammingError:  # old servers do not know the new word
+                    continue
+        except pymysql.MySQLError:
+            role = "unknown"
+            unknown.append("replica status (REPLICATION CLIENT privilege)")
+        self.rollback()
+        fields = {"server_uuid": server, "database": str(database)} if database else {}
+        return Identity(self.engine, fields, {"host": str(host), "port": str(port)}, role, not read_only,
+                        unknown, version)
+
+    def visibility_checks(self) -> list:
+        return [self._check_row_visibility]
+
+    def write_checks(self) -> list:
+        return [self._check_storage_engine, self._check_triggers]
+
+    def database_checks(self) -> list:
+        return [self._check_binary_log, self._check_replication, self._check_checkpoint_engine]
+
+    def _check_row_visibility(self, table: Table) -> Capability:
+        return Capability("row_visibility", PASS, "MySQL has no row level security")
+
+    def _check_storage_engine(self, table: Table, columns: Sequence[str]) -> Capability:
+        engine = self.query(
+            f"SELECT engine FROM information_schema.tables WHERE table_schema = {PH} AND table_name = {PH}",
+            (table.schema, table.name))[0][0]
+        if str(engine).upper() in _TRANSACTIONAL:
+            return Capability("storage_engine", PASS, f"{engine} is transactional")
+        return Capability("storage_engine", BLOCK, f"{engine} has no transactions, so an interrupted batch "
+                                                   "cannot be undone: ALTER TABLE ... ENGINE=InnoDB on the copy")
+
+    def _check_checkpoint_engine(self) -> Capability:
+        rows = self.query("SELECT engine FROM information_schema.tables WHERE table_schema = DATABASE() "
+                          f"AND table_name = {PH}", (CHECKPOINT_TABLE,))
+        if rows and str(rows[0][0]).upper() not in _TRANSACTIONAL:
+            return Capability("storage_engine", BLOCK, f"{CHECKPOINT_TABLE} uses {rows[0][0]}, which has no "
+                                                       "transactions: drop it")
+        return Capability("storage_engine", PASS, "checkpoints are transactional")
+
+    def _check_triggers(self, table: Table, columns: Sequence[str]) -> Capability:
+        if table.triggers:
+            return super()._check_triggers(table, columns)
+        scopes = ("*.*", f"{self.quote(table.schema)}.*", self.qualified(table.schema, table.name))
+        for (grant,) in self.query("SHOW GRANTS"):
+            rights, _, rest = grant.partition(" ON ")
+            if ("ALL PRIVILEGES" in rights or "TRIGGER" in rights) and rest.startswith(scopes):
+                return Capability("triggers", PASS, "no UPDATE trigger")
+        return Capability("triggers", UNKNOWN, "triggers are only listed with the TRIGGER privilege",
+                          acknowledgeable=True)
+
+    def _check_binary_log(self) -> Capability:
+        on = self.query("SELECT @@log_bin")[0][0]
+        return Capability("binary_log", PASS, "binary logs keep original values: purge them before sharing"
+                          if on else "binary logging is off")
+
+    def _check_replication(self) -> Capability:
+        try:
+            rows = self.query("SHOW REPLICAS")
+        except pymysql.err.ProgrammingError:
+            rows = self.query("SHOW SLAVE HOSTS")
+        return self._found("replication", [f"server {r[0]}" for r in rows],
+                           "replicas receive every change", "no replica is connected")
+
     def default_schema(self) -> str:
         database = self.query("SELECT DATABASE()")[0][0]
         if not database:
-            raise ValueError("Select a database in the connection settings.")
+            raise InputError("Select a database in the connection settings.")
         return database
 
     def table_exists(self, schema: str, table: str) -> bool:
@@ -107,14 +192,14 @@ class MySQLAdapter(Adapter):
         columns = []
         for row in self.query(
             "SELECT c.table_schema, c.table_name, c.column_name, c.column_type, c.data_type, "
-            "c.is_nullable, c.character_maximum_length, c.numeric_precision, c.numeric_scale, c.extra "
+            "c.is_nullable, c.character_maximum_length, c.numeric_precision, c.numeric_scale, c.extra, c.collation_name, c.column_comment "
             "FROM information_schema.columns c JOIN information_schema.tables t "
             "ON t.table_schema = c.table_schema AND t.table_name = c.table_name "
             f"AND t.table_type = 'BASE TABLE' WHERE c.table_schema {scope} "
             "ORDER BY c.table_schema, c.table_name, c.ordinal_position",
             params,
         ):
-            schema, table, name, column_type, data_type, nullable, length, precision, scale, extra = row
+            schema, table, name, column_type, data_type, nullable, length, precision, scale, extra, collation, comment = row
             data_type = data_type.lower()
             unsigned = "unsigned" in column_type.lower()
             int_max = _INT_MAX.get(data_type)
@@ -126,7 +211,8 @@ class MySQLAdapter(Adapter):
                 max_length=int(length) if length is not None else None,
                 precision=precision, scale=scale,
                 generated="VIRTUAL GENERATED" in extra.upper() or "STORED GENERATED" in extra.upper(),
-                int_max=int_max,
+                int_max=int_max, collation=collation if collation and not collation.endswith("_bin") else "",
+                comment=comment or "",
             )))
         keys = [
             (s, t, i, i == "PRIMARY", c)
@@ -149,8 +235,27 @@ class MySQLAdapter(Adapter):
             f"WHERE table_schema {scope}",
             params,
         )
+        parts = self.query(
+            "SELECT DISTINCT table_schema, table_name, partition_expression FROM information_schema.partitions "
+            f"WHERE partition_name IS NOT NULL AND table_schema {scope}", params)
+        special = self.query(
+            "SELECT DISTINCT table_schema, table_name, index_name FROM information_schema.statistics "
+            f"WHERE non_unique = 0 AND (sub_part IS NOT NULL OR column_name IS NULL) AND table_schema {scope}",
+            params)
         self.rollback()
-        return build_tables(columns, keys, fks, triggers, stats)
+        # an index with a prefix or an expression is not a key this tool can compare by
+        odd = {tuple(row) for row in special}
+        tables = build_tables(columns, [k for k in keys if (k[0], k[1], k[2]) not in odd], fks, triggers, stats)
+        by_name = {(t.schema, t.name): t for t in tables}
+        for schema, name, expression in parts:
+            if (schema, name) in by_name:
+                table = by_name[(schema, name)]
+                table.partitioned = True
+                table.partition_columns = [c.name for c in table.columns if c.name in str(expression)]
+        for schema, name, index in odd:
+            if (schema, name) in by_name:
+                by_name[(schema, name)].special_indexes.append(SpecialIndex(index, "prefix or expression index"))
+        return tables
 
     def _foreign_key_rows(self) -> list[tuple]:
         return self.query(
@@ -166,6 +271,13 @@ class MySQLAdapter(Adapter):
         # Session only: nothing in the schema changes, and nothing is left behind after a crash.
         self.execute("SET SESSION foreign_key_checks = 0")
         self.commit()
+
+    def partitions(self, table: Table) -> list[str]:
+        name = self.qualified(table.schema, table.name)
+        return [f"{name} PARTITION ({self.quote(row[0])})" for row in self.query(
+            "SELECT DISTINCT partition_name, partition_ordinal_position FROM information_schema.partitions "
+            f"WHERE table_schema = {PH} AND table_name = {PH} AND partition_name IS NOT NULL ORDER BY 2",
+            (table.schema, table.name))]
 
     def copy_checks(self) -> list:
         return [self._binary_log, self._histograms]

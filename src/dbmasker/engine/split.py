@@ -10,6 +10,7 @@ from dbmasker.models import Table
 RANGES_PER_WORKER = 8  # more ranges than workers: a slow one does not hold up the end
 MAX_RANGES = 256
 _SUFFIX = "::range-"
+_CLAIM = "::claim"
 
 
 def range_name(table_name: str, index: int) -> str:
@@ -17,7 +18,12 @@ def range_name(table_name: str, index: int) -> str:
 
 
 def table_of(checkpoint_name: str) -> str:
-    return checkpoint_name.split(_SUFFIX)[0]
+    return checkpoint_name.split(_SUFFIX)[0].removesuffix(_CLAIM)
+
+
+def claim_name(table_name: str) -> str:
+    """Marks a table as taken by a job, before its first batch."""
+    return table_name + _CLAIM
 
 
 def find_bounds(

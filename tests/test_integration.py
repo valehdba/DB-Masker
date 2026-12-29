@@ -6,6 +6,7 @@ import os
 from decimal import Decimal
 
 import pytest
+from support import ApprovedRunner
 
 from dbmasker.db import create_adapter
 from dbmasker.db.base import TEMP_KEY_COLUMN, Adapter
@@ -13,7 +14,7 @@ from dbmasker.detect import validators as v
 from dbmasker.detect.scanner import scan
 from dbmasker.engine import runner as runner_module
 from dbmasker.engine.preflight import preflight
-from dbmasker.engine.runner import JobRunner, PreflightError
+from dbmasker.engine.runner import PreflightError
 from dbmasker.engine.state import JobState
 from dbmasker.masking.methods import suggest_rule
 from dbmasker.models import ConnectionConfig, JobOptions, MaskPlan, MaskRule, TablePlan
@@ -177,13 +178,13 @@ def test_scan_finds_sensitive_columns(db):
 
 def test_dry_run_changes_nothing(db):
     before = db.fetch("dbm_t_customers", ["id", "email"], ["id"])
-    result = JobRunner(db.config, plan_for(db, *ALL), options(dry_run=True)).run()
+    result = ApprovedRunner(db.config, plan_for(db, *ALL), options(dry_run=True)).run()
     assert result.ok and any(t.preview for t in result.tables)
     assert db.fetch("dbm_t_customers", ["id", "email"], ["id"]) == before
 
 
 def test_full_run(db):
-    result = JobRunner(db.config, plan_for(db, *ALL), options()).run()
+    result = ApprovedRunner(db.config, plan_for(db, *ALL), options()).run()
     assert result.ok, [t.error for t in result.tables]
     assert_masked(db)
     assert not [j for j in JobState.unfinished()]
@@ -201,7 +202,7 @@ def test_crash_and_resume_masks_exactly_once(db, monkeypatch, local_journal, cra
     plan = plan_for(db, "dbm_t_customers")
     # keyed format preserving on the date-free text column shows double masking immediately
     plan.tables[0].rules = [MaskRule(db.n("first_name"), "format_preserving", {}, "first_name")]
-    expected_runner = JobRunner(db.config, plan, options())
+    expected_runner = ApprovedRunner(db.config, plan, options())
     if local_journal:
         monkeypatch.setattr(
             Adapter, "ensure_checkpoint_table",
@@ -224,8 +225,8 @@ def test_crash_and_resume_masks_exactly_once(db, monkeypatch, local_journal, cra
     monkeypatch.setattr(type(db.adapter), "commit", real_commit)
 
     job = JobState.load(first.job_id)
-    secret = bytes.fromhex(job.secret)
-    second = JobRunner(db.config, plan, options(), resume=job).run()
+    secret = job.read_secret()
+    second = ApprovedRunner(db.config, plan, options(), resume=job).run()
     assert second.ok, second.tables[0].error
 
     from dbmasker.masking.methods import Masker
@@ -249,7 +250,7 @@ def test_transient_error_is_retried_automatically(db, monkeypatch):
 
     monkeypatch.setattr(adapter_class, "update_batch", flaky_update)
     monkeypatch.setattr(adapter_class, "is_transient", lambda self, exc: isinstance(exc, Boom))
-    result = JobRunner(db.config, plan_for(db, "dbm_t_customers"), options()).run()
+    result = ApprovedRunner(db.config, plan_for(db, "dbm_t_customers"), options()).run()
     assert result.ok and calls["n"] > 3
 
 
@@ -261,9 +262,9 @@ def test_cancel_then_resume(db):
         if progress.status == "running" and progress.rows_done:
             cancel.set()
 
-    first = JobRunner(db.config, plan, options(), progress=stop_early, cancel=cancel).run()
+    first = ApprovedRunner(db.config, plan, options(), progress=stop_early, cancel=cancel).run()
     assert not first.ok
-    second = JobRunner(db.config, plan, options(), resume=JobState.load(first.job_id)).run()
+    second = ApprovedRunner(db.config, plan, options(), resume=JobState.load(first.job_id)).run()
     assert second.ok, [t.error for t in second.tables]
     assert_masked(db)
 
@@ -278,7 +279,7 @@ def test_preflight_blocks_unsafe_plan(db):
     errors = [i for i in preflight(db.adapter, tables, plan, options())[0] if i.level == "error"]
     assert len(errors) >= 2
     with pytest.raises(PreflightError):
-        JobRunner(db.config, plan, options()).run()
+        ApprovedRunner(db.config, plan, options()).run()
 
 
 def kill_masking_sessions(db):
@@ -297,7 +298,7 @@ def kill_masking_sessions(db):
             db.adapter.rollback()
             admin.query(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                "WHERE application_name = 'dbmasker' AND pid <> pg_backend_pid() AND pid <> \x00", (own,)
+                "WHERE application_name = 'dbmasker' AND datname = current_database() AND pid <> pg_backend_pid() AND pid <> \x00", (own,)
             )
         elif db.engine == "mysql":
             own = {a.query("SELECT CONNECTION_ID()")[0][0] for a in [admin, *keep]}
@@ -311,7 +312,8 @@ def kill_masking_sessions(db):
             admin.commit()
             admin.conn.autocommit(True)
             for (pid,) in admin.query(
-                "SELECT session_id FROM sys.dm_exec_sessions WHERE program_name = 'dbmasker'"
+                "SELECT session_id FROM sys.dm_exec_sessions WHERE program_name = 'dbmasker' "
+                f"AND database_id = DB_ID('{db.config.database}')"
             ):
                 if pid not in own:
                     try:
@@ -324,7 +326,8 @@ def kill_masking_sessions(db):
             for sid, serial in admin.query(
                 "SELECT sid, serial# FROM v$session WHERE module = 'dbmasker' "
                 + ("AND con_id > 1 " if db.adapter.version >= 12 else "")  # no containers before 12c
-                + "AND sid <> SYS_CONTEXT('USERENV','SID') AND sid <> \x00", (int(own),)
+                + "AND sid <> SYS_CONTEXT('USERENV','SID') AND sid <> \x00 AND username = \x00",
+                (int(own), db.config.user.upper())
             ):
                 admin.execute(f"ALTER SYSTEM KILL SESSION '{int(sid)},{int(serial)}' IMMEDIATE")
 
@@ -344,7 +347,7 @@ def test_survives_killed_session(db):
         statuses.append(progress.status)
         kill_once(progress)
 
-    result = JobRunner(db.config, plan, options(workers=1), progress=track).run()
+    result = ApprovedRunner(db.config, plan, options(workers=1), progress=track).run()
     assert killed and "retrying" in statuses
     assert result.ok, result.tables[0].error
     rows = db.fetch("dbm_t_customers", ["email"], ["id"])
@@ -380,7 +383,7 @@ def test_types_unicode_and_timestamps(db):
         MaskRule(db.n("seen"), "date_year"),
         MaskRule(db.n("notes"), "text_scrub"),
     ])])
-    result = JobRunner(db.config, plan, options(batch_size=100)).run()
+    result = ApprovedRunner(db.config, plan, options(batch_size=100)).run()
     assert result.ok, result.tables[0].error
     out = db.fetch("dbm_t_types", names, ["id"])
     assert len(out) == 300
@@ -400,7 +403,7 @@ def test_string_keys_page_without_skipping_rows(db):
     db.create("dbm_t_strkey", [("code", "str:20 NOT NULL PRIMARY KEY"), ("email", "str:120")],
               [(k, f"u{n}@corp.az") for n, k in enumerate(keys)])
     plan = MaskPlan([TablePlan(db.schema, db.n("dbm_t_strkey"), [MaskRule(db.n("email"), "email")])])
-    result = JobRunner(db.config, plan, options(batch_size=7)).run()
+    result = ApprovedRunner(db.config, plan, options(batch_size=7)).run()
     assert result.ok, result.tables[0].error
     assert result.tables[0].rows == len(keys)
     rows = db.fetch("dbm_t_strkey", ["email"], ["code"])

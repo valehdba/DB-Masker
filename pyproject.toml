@@ -13,6 +13,7 @@ dependencies = [
     "psycopg[binary]>=3.1",
     "PyMySQL>=1.1",
     "cryptography>=42",
+    "keyring>=24",
     "pymssql>=2.3",
     "oracledb>=2.4,<4",  # 4+ drops Oracle Client older than 19c (needed for 9i and 10g)
 ]
@@ -29,7 +30,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "tests"]
 
 [tool.ruff]
 line-length = 110

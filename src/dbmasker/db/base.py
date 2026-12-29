@@ -11,6 +11,8 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator, Sequence
 from typing import Any
 
+from dbmasker.db.checks import BLOCK, NOT_APPLICABLE, PASS, UNKNOWN, Capability, Identity
+from dbmasker.errors import safe_error
 from dbmasker.models import Column, ConnectionConfig, ForeignKeyRef, ServerInfo, Table
 
 log = logging.getLogger("dbmasker.db")
@@ -132,6 +134,74 @@ class Adapter(ABC):
     @abstractmethod
     def sample_rows(self, table: Table, columns: Sequence[str], limit: int) -> list[tuple]: ...
 
+    # -- sampling from the whole table ---------------------------------------------
+    def partitions(self, table: Table) -> list[str]:
+        """Sources, in catalog order, that each read one partition."""
+        return []
+
+    def _sample_source(self, table: Table, columns: Sequence[str], source: str, where: str, order: str,
+                       limit: int) -> list[tuple]:
+        select_list = self._select_list(table, columns)
+        if order:
+            return self.query(self._limit_sql(select_list, source, where, order, limit))
+        return self.query(self._first_rows_sql(select_list, source if not where else f"{source} WHERE {where}", limit))
+
+    def sample_regions(self, table: Table, columns: Sequence[str], limit: int) -> tuple[list[tuple], str]:
+        """``(rows, how they were chosen)``: the same rows each time, from old and new parts alike."""
+        source = self.qualified(table.schema, table.name)
+        try:
+            parts = self.partitions(table) if table.partitioned else []
+            if parts:
+                chosen = _spread(parts, 32)
+                each = max(1, limit // len(chosen))
+                rows = [row for part in chosen for row in self._sample_source(table, columns, part, "", "", each)]
+                return rows, f"{len(chosen)} of {len(parts)} partitions"
+            lead = self._leading_key(table)
+            if lead is None or table.row_estimate and table.row_estimate <= limit:
+                return self.sample_rows(table, columns, limit), "first rows"
+            name = self.quote(lead.name)
+            if lead.kind == "int":
+                low, high = self.query(f"SELECT MIN({name}), MAX({name}) FROM {source}")[0]
+                if low is None:
+                    return [], "empty"
+                low, high = int(low), int(high)
+                # the key is read once: listed twice, ORDER BY would be ambiguous
+                known = lead.name in columns
+                names = list(columns) if known else [lead.name, *columns]
+                at = names.index(lead.name)
+                starts = sorted({low + (high - low) * i // 8 for i in range(8)})
+                rows, seen, each = [], None, max(1, limit // 8)
+                for start in starts:
+                    if seen is not None and start <= seen:
+                        continue
+                    found = self._sample_source(table, names, source, f"{name} >= {start}", name, each)
+                    seen = int(found[-1][at]) if found else high
+                    rows += found
+                rows += self._sample_source(table, names, source, f"{name} > {seen}", f"{name} DESC", each)
+                return rows if known else [r[1:] for r in rows], f"{len(starts)} key regions and the last rows"
+            half = max(1, limit // 2)
+            return (self._sample_source(table, columns, source, "", name, half)
+                    + self._sample_source(table, columns, source, "", f"{name} DESC", half)), "both ends of the key"
+        finally:
+            self.rollback()
+
+    def _leading_key(self, table: Table) -> Column | None:
+        """First column of a usable unique key: ordering by it can use the index."""
+        for key in sorted(table.unique_keys, key=lambda k: (not k.primary, len(k.columns), k.name)):
+            column = table.column(key.columns[0])
+            if column is not None and column.kind in self.key_kinds and not column.nullable:
+                return column
+        return None
+
+    def sample_filled(self, table: Table, columns: Sequence[str], limit: int) -> list[tuple]:
+        """Rows in which at least one of these columns is not NULL. May read the whole table once."""
+        where = " OR ".join(f"{self.quote(c)} IS NOT NULL" for c in columns)
+        try:
+            return self._sample_source(table, columns, self.qualified(table.schema, table.name), f"({where})", "",
+                                       limit)
+        finally:
+            self.rollback()
+
     def _prefix_expr(self, table: Table, column: str, chars: int) -> str:
         """Start of a long value, cut by the server so that large documents are never transferred."""
         name = self.quote(column)
@@ -161,6 +231,71 @@ class Adapter(ABC):
     def count_rows(self, schema: str, table: str) -> int:
         return int(self.query(f"SELECT COUNT(*) FROM {self.qualified(schema, table)}")[0][0])
 
+    # -- identity and safety ------------------------------------------------------
+    def identity(self) -> Identity:
+        """Who answered. Reads only; anything unreadable is listed in ``unknown``."""
+        return Identity(self.engine, unknown=["identity"])
+
+    def denied_tables(self, schemas: Sequence[str] | None = None) -> list[tuple[str, str]]:
+        """Tables the catalog shows although this account may not read them."""
+        return []
+
+    def visibility_checks(self) -> list:
+        """Callables ``(table) -> Capability``: do we see every row, with its real values?"""
+        return []
+
+    def write_checks(self) -> list:
+        """Callables ``(table, columns) -> Capability``: is it safe to change the table?"""
+        return []
+
+    def database_checks(self) -> list:
+        """Callables ``() -> Capability`` about the whole database."""
+        return []
+
+    def _checked(self, check, *args: Any) -> Capability:
+        table = args[0].full_name if args else ""
+        try:
+            result = check(*args)
+        except Exception as exc:
+            name = check.__name__.removeprefix("_check_")
+            result = Capability(name, UNKNOWN, f"could not be checked: {safe_error(exc)}",
+                                acknowledgeable=name not in self.mandatory_checks)
+        self.rollback()
+        result.table = table
+        return result
+
+    #: Never acceptable, whatever the operator says: masking would be incomplete or not atomic.
+    mandatory_checks = ("row_visibility", "read_masking", "encryption", "storage_engine", "partition_key",
+                        "inheritance")
+
+    def visibility(self, table: Table) -> list[Capability]:
+        return [self._checked(check, table) for check in self.visibility_checks()]
+
+    def capabilities(self, items: Sequence[tuple[Table, Sequence[str]]]) -> list[Capability]:
+        found = [self._checked(check) for check in self.database_checks()]
+        for table, columns in items:
+            found += self.visibility(table)
+            found += [self._checked(check, table, columns) for check in self.write_checks()]
+        return found
+
+    def _found(self, check: str, names: Sequence[str], problem: str, fine: str) -> Capability:
+        """BLOCK naming the objects when there are any, otherwise PASS."""
+        if not names:
+            return Capability(check, PASS, fine)
+        return Capability(check, BLOCK, f"{problem}: {', '.join(sorted(set(names)))}",
+                          acknowledgeable=check not in self.mandatory_checks)
+
+    def _check_triggers(self, table: Table, columns: Sequence[str]) -> Capability:
+        return self._found("triggers", table.triggers,
+                           "UPDATE triggers may copy original values elsewhere, disable them on the copy",
+                           "no enabled UPDATE trigger")
+
+    def _check_partition_key(self, table: Table, columns: Sequence[str]) -> Capability:
+        if not table.partitioned:
+            return Capability("partition_key", NOT_APPLICABLE, "not partitioned")
+        return self._found("partition_key", [c for c in columns if c in table.partition_columns],
+                           "masking a partition key moves rows between partitions", "no partition key is masked")
+
     # -- indirect copies --------------------------------------------------------
     def copy_checks(self) -> list:
         """Callables ``(schema, table, columns) -> warnings`` about other places holding the values."""
@@ -186,6 +321,10 @@ class Adapter(ABC):
     def suspend_statement(self, fk: ForeignKeyRef) -> tuple[str, str]:
         """``(suspend, restore)`` SQL. Empty strings when no schema change is needed."""
         return "", ""
+
+    def constraint_state(self, fk: ForeignKeyRef) -> list[str]:
+        """Enabled, validated and trusted flags, to be found unchanged after the job."""
+        return []
 
     def constraint_active(self, fk: ForeignKeyRef) -> bool:
         return True
@@ -424,6 +563,13 @@ class Adapter(ABC):
 
     def post_mask_advice(self) -> list[str]:
         return []
+
+
+def _spread(items: list[str], count: int) -> list[str]:
+    """At most ``count`` items, evenly chosen and always with the first and the last."""
+    if len(items) <= count:
+        return items
+    return [items[i * (len(items) - 1) // (count - 1)] for i in range(count)]
 
 
 def build_tables(

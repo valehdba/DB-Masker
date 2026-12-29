@@ -4,11 +4,12 @@ import json
 from dataclasses import replace
 
 import pytest
+from support import ApprovedRunner
 from test_integration import ENGINES, Boom, Db, options
 
 from dbmasker.db.base import Adapter
 from dbmasker.engine import runner as runner_module
-from dbmasker.engine.runner import JobRunner, PreflightError
+from dbmasker.engine.runner import PreflightError
 from dbmasker.engine.state import JobState
 from dbmasker.models import MaskPlan, MaskRule, TablePlan
 from dbmasker.report import export_job
@@ -85,20 +86,20 @@ def assert_consistent(db):
 
 def test_foreign_key_column_is_refused_without_the_option(db):
     with pytest.raises(PreflightError, match="foreign key"):
-        JobRunner(db.config, plan_of(db, "dbm_t_people", "fin"), options()).run()
+        ApprovedRunner(db.config, plan_of(db, "dbm_t_people", "fin"), options()).run()
 
 
 @pytest.mark.parametrize("start", [("dbm_t_people", "fin"), ("dbm_t_accounts", "owner_fin")],
                          ids=["from-parent", "from-child"])
 def test_linked_columns_are_masked_together(db, start, tmp_path):
-    result = JobRunner(db.config, plan_of(db, *start), fk_options()).run()
+    result = ApprovedRunner(db.config, plan_of(db, *start), fk_options()).run()
     assert result.ok, ([t.error for t in result.tables], result.checks, result.constraint_error)
     assert {t.table.split(".")[1].lower() for t in result.tables} == set(TABLES)
     assert_consistent(db)
     assert sum(c.name.startswith("reference") and c.status == "pass" for c in result.checks) == 2
-    assert sum(c.name == "original values" and c.status == "pass" for c in result.checks) == 3
+    assert sum(c.name == "sampled originals" and c.status == "pass" for c in result.checks) == 3
     export_job(result, tmp_path / "r.html")
-    assert "Verification passed" in (tmp_path / "r.html").read_text()
+    assert "Verification (sampled): passed" in (tmp_path / "r.html").read_text()
 
 
 @pytest.mark.parametrize("crash", ["before_first_batch", "after_commit"])
@@ -118,7 +119,7 @@ def test_resume_restores_the_constraints(db, monkeypatch, crash):
                 raise Boom("crash")
 
             patch.setattr(runner_module.JobRunner, "_commit", commit_then_crash)
-        first = JobRunner(db.config, plan_of(db, "dbm_t_people", "fin"), fk_options(workers=1)).run()
+        first = ApprovedRunner(db.config, plan_of(db, "dbm_t_people", "fin"), fk_options(workers=1)).run()
     assert not first.ok
     job = JobState.load(first.job_id)
     assert job.constraints
@@ -127,7 +128,7 @@ def test_resume_restores_the_constraints(db, monkeypatch, crash):
         db.adapter.rollback()
         assert "dbm_t_fk_owner" in job.restore_script.read_text().lower()
 
-    second = JobRunner(db.config, MaskPlan.from_dict(job.plan), fk_options(), resume=job).run()
+    second = ApprovedRunner(db.config, MaskPlan.from_dict(job.plan), fk_options(), resume=job).run()
     assert second.ok, ([t.error for t in second.tables], second.checks, second.constraint_error)
     assert_consistent(db)
 
@@ -151,7 +152,7 @@ def test_restore_script_works_by_hand(db):
 
 def test_linked_columns_need_a_distinct_method(db):
     with pytest.raises(PreflightError, match="keeps values"):
-        JobRunner(db.config, plan_of(db, "dbm_t_people", "fin", "redact"), fk_options()).run()
+        ApprovedRunner(db.config, plan_of(db, "dbm_t_people", "fin", "redact"), fk_options()).run()
     assert active_keys(db) == {"dbm_t_fk_owner", "dbm_t_fk_payer"}
 
 
@@ -160,8 +161,8 @@ def test_colliding_unique_values_are_refused_before_writing(db):
     db.create("dbm_t_dense", [("code", "str:4 NOT NULL PRIMARY KEY")], [(f"{i:04d}",) for i in range(3000)])
     try:
         before = db.fetch("dbm_t_dense", ["code"], ["code"])
-        with pytest.raises(PreflightError, match="other rows already"):
-            JobRunner(db.config, plan_of(db, "dbm_t_dense", "code", "format_preserving"), options()).run()
+        with pytest.raises(PreflightError, match="unique index .* violating"):
+            ApprovedRunner(db.config, plan_of(db, "dbm_t_dense", "code", "format_preserving"), options()).run()
         assert db.fetch("dbm_t_dense", ["code"], ["code"]) == before
         assert not JobState.unfinished()
     finally:
@@ -176,7 +177,7 @@ def test_verification_reports_values_that_survived(db, monkeypatch):
         real = runner_module.Masker.__call__
         monkeypatch.setattr(runner_module.Masker, "__call__",
                             lambda self, value: value if str(value).startswith("person1") else real(self, value))
-        result = JobRunner(db.config, plan_of(db, "dbm_t_mail", "email", "email"), options()).run()
+        result = ApprovedRunner(db.config, plan_of(db, "dbm_t_mail", "email", "email"), options()).run()
         assert not result.verified and not result.ok
         assert [c.status for c in result.checks] == ["fail"]
         data = json.dumps([c.__dict__ for c in result.checks])
@@ -224,7 +225,7 @@ def test_chain_composite_and_self_references(db):
             f"CONSTRAINT dbm_t_fk_leaf FOREIGN KEY ({q('code')}, {q('seq')}) "
             f"REFERENCES {t('dbm_t_mid')} ({q('code')}, {q('seq')})",
         )
-        result = JobRunner(db.config, plan_of(db, "dbm_t_leaf", "code"), fk_options()).run()
+        result = ApprovedRunner(db.config, plan_of(db, "dbm_t_leaf", "code"), fk_options()).run()
         assert result.ok, ([str(i) for i in result.issues], [t.error for t in result.tables],
                            result.checks, result.constraint_error)
         root = db.fetch("dbm_t_root", ["code", "boss"], ["code"])
@@ -275,7 +276,7 @@ def test_numeric_keys_and_unvalidated_constraints_keep_their_state(db):
 
         before = state()
         plan = plan_of(db, "dbm_t_parent", "acct", "format_preserving")
-        result = JobRunner(db.config, plan, fk_options()).run()
+        result = ApprovedRunner(db.config, plan, fk_options()).run()
         assert result.ok, ([str(i) for i in result.issues], [t.error for t in result.tables], result.checks)
         assert state() == before
         parents = {r[0] for r in db.fetch("dbm_t_parent", ["acct"], ["acct"])}
@@ -301,7 +302,7 @@ def test_suspend_without_ownership_changes_nothing(db):
     try:
         config = replace(db.config, user="dbm_t_writer")
         with pytest.raises(PreflightError, match="could not suspend"):
-            JobRunner(config, plan_of(db, "dbm_t_people", "fin"), fk_options()).run()
+            ApprovedRunner(config, plan_of(db, "dbm_t_people", "fin"), fk_options()).run()
         assert active_keys(db) == {"dbm_t_fk_owner", "dbm_t_fk_payer"}
         assert db.fetch("dbm_t_payments", ["payer"], ["id"])[0][0] == fin(0)
         assert not JobState.unfinished()

@@ -15,9 +15,10 @@ from xml.parsers import expat
 from xml.sax.saxutils import escape
 
 from dbmasker.detect import validators as v
+from dbmasker.errors import InputError
 
 
-class DocumentError(ValueError):
+class DocumentError(InputError):
     """The text is not a well formed document of the expected format."""
 
 

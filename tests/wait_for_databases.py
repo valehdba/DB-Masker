@@ -16,6 +16,14 @@ def ensure_mssql_database() -> None:
         adapter.execute(f"IF DB_ID('{name}') IS NULL CREATE DATABASE [{name}]")
 
 
+def grant_oracle_catalog() -> None:
+    """The identity checks read V$DATABASE and other catalog views."""
+    config = make_config("oracle")
+    owner, config.user, config.sysdba = config.user, "sys", True
+    with create_adapter(config) as adapter:
+        adapter.execute(f"GRANT SELECT_CATALOG_ROLE TO {owner}")
+
+
 def main() -> int:
     deadline = time.monotonic() + 600
     for engine in ENGINES:
@@ -23,6 +31,8 @@ def main() -> int:
             try:
                 if engine == "mssql":
                     ensure_mssql_database()
+                if engine == "oracle":
+                    grant_oracle_catalog()
                 with create_adapter(make_config(engine)) as adapter:
                     print(adapter.server_info().version, flush=True)
                 break
