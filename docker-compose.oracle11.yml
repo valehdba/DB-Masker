@@ -1,0 +1,21 @@
+# Oracle 11.2 tests:  docker compose -f docker-compose.oracle11.yml run --rm --build tests
+name: dbmasker-oracle11
+services:
+  oracle11:
+    image: gvenzl/oracle-xe:11-slim
+    platform: linux/amd64
+    shm_size: 1g
+    environment: {ORACLE_PASSWORD: "${DBM_TEST_PASSWORD:?set DBM_TEST_PASSWORD}", APP_USER: dbm, APP_USER_PASSWORD: "${DBM_TEST_PASSWORD:?}"}
+    healthcheck: {test: ["CMD", "healthcheck.sh"], interval: 10s, retries: 60}
+  tests:
+    build: {context: tests/oracle11}
+    platform: linux/amd64
+    depends_on: {oracle11: {condition: service_healthy}}
+    volumes: [".:/src:ro"]
+    working_dir: /src
+    environment:
+      PYTHONPATH: /src/src
+      DBMASKER_HOME: /tmp/home
+      DBMASKER_TEST_PASSWORD: "${DBM_TEST_PASSWORD:?}"
+      DBMASKER_TEST_ORACLE: "oracle11:1521:XE:dbm"
+    command: ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests", "-k", "oracle"]

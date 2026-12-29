@@ -82,7 +82,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--report", help="report file (.html or .json)")
 
     sub.add_parser("jobs", help="list unfinished jobs")
-    sub.add_parser("selftest", help="check that all database drivers load")
+    selftest = sub.add_parser("selftest", help="check that all database drivers load")
+    selftest.add_argument("--oracle-client", action="store_true", help="also load Oracle Instant Client")
     return parser
 
 
@@ -185,7 +186,7 @@ def _cmd_run(args) -> int:
     return 0 if result.ok else 1
 
 
-def _cmd_selftest() -> int:
+def _cmd_selftest(oracle_client: bool = False) -> int:
     failed = 0
     for engine, label in ENGINES.items():
         try:
@@ -194,6 +195,18 @@ def _cmd_selftest() -> int:
         except Exception as exc:
             failed = 1
             print(f"FAILED  {label}: {exc}")
+    if oracle_client:
+        from dbmasker.db import oracle_client as client
+
+        try:
+            client.enable()
+            import oracledb
+
+            version = ".".join(map(str, oracledb.clientversion()))
+            print(f"OK      Oracle Instant Client {version} from {client.find_client()}")
+        except Exception as exc:
+            failed = 1
+            print(f"FAILED  Oracle Instant Client: {exc}")
     return failed
 
 
@@ -205,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
 
         return gui_main()
     if args.command == "selftest":
-        return _cmd_selftest()
+        return _cmd_selftest(args.oracle_client)
     if args.command == "jobs":
         for job in JobState.unfinished():
             print(f"{job.job_id}  {job.status:9}  {job.connection.get('engine')} "

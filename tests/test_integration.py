@@ -318,8 +318,9 @@ def kill_masking_sessions(db):
         else:
             own = db.adapter.query("SELECT SYS_CONTEXT('USERENV','SID') FROM dual")[0][0]
             for sid, serial in admin.query(
-                "SELECT sid, serial# FROM v$session WHERE module = 'dbmasker' AND con_id > 1 "
-                "AND sid <> SYS_CONTEXT('USERENV','SID') AND sid <> \x00", (int(own),)
+                "SELECT sid, serial# FROM v$session WHERE module = 'dbmasker' "
+                + ("AND con_id > 1 " if db.adapter.version >= 12 else "")  # no containers before 12c
+                + "AND sid <> SYS_CONTEXT('USERENV','SID') AND sid <> \x00", (int(own),)
             ):
                 admin.execute(f"ALTER SYSTEM KILL SESSION '{int(sid)},{int(serial)}' IMMEDIATE")
 
