@@ -14,7 +14,7 @@ dependencies = [
     "PyMySQL>=1.1",
     "cryptography>=42",
     "pymssql>=2.3",
-    "oracledb>=2.0",
+    "oracledb>=2.4,<4",  # 4+ drops Oracle Client older than 19c (needed for 9i and 10g)
 ]
 
 [project.optional-dependencies]

@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import sys
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import oracledb
@@ -45,6 +47,22 @@ def find_client() -> str:
     return ""
 
 
+@contextmanager
+def _dll_search(lib_dir: str) -> Iterator[None]:
+    """A packaged Windows executable searches its own unpack folder for DLLs, not the client's."""
+    bundle = getattr(sys, "_MEIPASS", None)
+    if sys.platform != "win32" or not bundle or not lib_dir:
+        yield
+        return
+    import ctypes
+
+    ctypes.windll.kernel32.SetDllDirectoryW(lib_dir)
+    try:
+        yield
+    finally:
+        ctypes.windll.kernel32.SetDllDirectoryW(bundle)
+
+
 def enable(lib_dir: str = "") -> None:
     """Switch the driver to thick mode, once per process."""
     with _lock:
@@ -56,7 +74,8 @@ def enable(lib_dir: str = "") -> None:
                 # the system loader decides on Linux: the folder has to be in LD_LIBRARY_PATH
                 oracledb.init_oracle_client()
             else:
-                oracledb.init_oracle_client(lib_dir=lib_dir or None)
+                with _dll_search(lib_dir):
+                    oracledb.init_oracle_client(lib_dir=lib_dir or None)
         except oracledb.Error as exc:
             reason = str(exc).strip().splitlines()[0]
             raise ValueError(f"{HELP}\n\nOracle Client could not be loaded "
