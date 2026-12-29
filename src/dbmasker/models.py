@@ -32,6 +32,10 @@ class ConnectionConfig:
     tls: str = "default"
     ca_file: str = ""
     connect_timeout: int = 10
+    sid: str = ""  # Oracle, instead of a service name
+    wallet_dir: str = ""  # Oracle wallet (thin mode)
+    client_cert: str = ""  # PostgreSQL and MySQL
+    client_key: str = ""
 
     def __post_init__(self) -> None:
         if self.engine not in ENGINES:
@@ -46,7 +50,7 @@ class ConnectionConfig:
         return data
 
     def label(self) -> str:
-        where = self.dsn or f"{self.host}:{self.port}/{self.database}"
+        where = self.dsn or f"{self.host}:{self.port}/{self.database or self.sid}"
         return f"{ENGINES[self.engine]} {self.user}@{where}"
 
 
@@ -73,6 +77,8 @@ class Column:
     precision: int | None = None
     generated: bool = False
     int_max: int | None = None
+    collation: str = ""  # only where it can make different texts equal
+    comment: str = ""
 
 
 @dataclass
@@ -80,6 +86,16 @@ class UniqueKey:
     name: str
     columns: list[str]
     primary: bool = False
+    nulls_equal: bool = False  # two NULLs violate the key (SQL Server, NULLS NOT DISTINCT)
+
+
+@dataclass
+class SpecialIndex:
+    """A unique index whose rule cannot be evaluated here (expression, filter, prefix)."""
+
+    name: str
+    reason: str
+    columns: list[str] = field(default_factory=list)  # empty: unknown, assume every column
 
 
 @dataclass
@@ -116,6 +132,8 @@ class Table:
     row_estimate: int = 0
     partitioned: bool = False
     temporal: bool = False
+    partition_columns: list[str] = field(default_factory=list)
+    special_indexes: list[SpecialIndex] = field(default_factory=list)
 
     @property
     def full_name(self) -> str:
@@ -139,6 +157,12 @@ class Finding:
     advice: str
     row_estimate: int = 0
     params: dict[str, Any] = field(default_factory=dict)
+    #: How bad a leak would be (critical | high | normal), independent of how sure the scanner is.
+    sensitivity: str = "normal"
+    action: str = "mask"  # mask | review (a person must decide) | block (no safe method)
+    reasons: list[str] = field(default_factory=list)  # codes, never values
+    matches: int = 0
+    examined: int = 0
 
 
 @dataclass
@@ -163,6 +187,12 @@ class TablePlan:
 @dataclass
 class MaskPlan:
     tables: list[TablePlan] = field(default_factory=list)
+    version: int = 2
+    status: str = "draft"  # for the reader only: readiness is always worked out again
+    manifest: dict[str, Any] = field(default_factory=dict)  # what was scanned, see detect/coverage.py
+    #: [{"schema", "table", "column" ("" = whole table), "reason"}]
+    exclusions: list[dict[str, str]] = field(default_factory=list)
+    seal: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -173,8 +203,21 @@ class MaskPlan:
             tables=[
                 TablePlan(t["schema"], t["table"], [MaskRule(**r) for r in t["rules"]])
                 for t in data.get("tables", [])
-            ]
+            ],
+            version=int(data.get("version", 1)),
+            status=str(data.get("status", "draft")),
+            manifest=dict(data.get("manifest") or {}),
+            exclusions=[dict(e) for e in data.get("exclusions") or []],
+            seal=dict(data.get("seal") or {}),
         )
+
+    def excluded(self, schema: str, table: str, column: str = "") -> str:
+        """The recorded reason for leaving this out, or an empty string."""
+        for e in self.exclusions:
+            if (e.get("schema"), e.get("table")) == (schema, table) and e.get("column", "") in ("", column):
+                if str(e.get("reason", "")).strip():
+                    return str(e["reason"])
+        return ""
 
     def rule_count(self) -> int:
         return sum(len(t.rules) for t in self.tables)
@@ -197,4 +240,8 @@ class JobOptions:
     lock_timeout_s: int = 30
     max_retries: int = 5
     mask_foreign_keys: bool = False
-    verify: bool = True
+    split_rows: int = 500_000  # tables from this size are shared by several workers; 0 = never
+    verify: bool = True  # sampled check afterwards
+    strict_verify: bool = False  # record the expected result of every row first, then compare
+    mapping_profile: str = ""  # file; empty: a key of its own for each job
+    preview_originals: bool = False  # show real values in a preview

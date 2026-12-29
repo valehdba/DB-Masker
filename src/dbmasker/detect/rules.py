@@ -21,6 +21,19 @@ class Category:
     validator: Callable[[str], bool] | None = None
     strong_value: bool = False  # the validator alone is enough (checksums, unambiguous shapes)
 
+    @property
+    def sensitivity(self) -> str:
+        return LEVELS.get(self.id, "normal")
+
+
+_CRITICAL = {"password", "credit_card", "cvv", "iban", "bank_account", "ssn", "tckn", "national_id", "passport",
+             "health"}
+_HIGH = {"email", "phone", "full_name", "birth_date", "address", "tax_id", "document", "free_text", "imsi", "iccid",
+         "imei", "imeisv", "eid", "coordinates", "cell", "customer_key", "ambiguous_pin"}
+#: How bad a leak would be. Custom rules add themselves.
+LEVELS = {**dict.fromkeys(("city", "postal_code", "username", "mac"), "low"), **dict.fromkeys(_HIGH, "high"),
+          **dict.fromkeys(_CRITICAL, "critical")}
+
 
 def _t(*tokens: str) -> str:
     """Match whole underscore-separated tokens."""
@@ -166,7 +179,8 @@ CATEGORIES: list[Category] = [
     ),
     Category(
         "license_plate", "Vehicle / driver licence",
-        _t("license_plate", "plate_number", "car_number", "vin", "driver_license", "driving_license"),
+        _t("license_plate", "plate_number", "car_number", "vin", "driver_license", "driving_license",
+           "dovlet_nomre_nisani", "avtomobil_nomresi", "qeydiyyat_nisani"),
         "format_preserving", "Identifier: keep format only.",
     ),
     Category(
@@ -181,7 +195,46 @@ CATEGORIES: list[Category] = [
     ),
 ]
 
-BY_ID = {c.id: c for c in CATEGORIES}
+_NUMTEXT = ("string", "int", "decimal")
+
+#: Found only with the AZ telecom profile, see az_telecom.py.
+TELECOM: list[Category] = [
+    Category("imeisv", "IMEI with software version", _t("imeisv", "imei_sv"), "check_id",
+             "Keep the device type, replace the serial number.", kinds=_NUMTEXT,
+             params={"keep_prefix": 8, "check": "none"}, validator=v.is_imeisv),
+    Category("imei", "Device number (IMEI)", _t("imei", "imei_no", "device_imei"), "check_id",
+             "Keep the device type (TAC), replace the serial number, recalculate the Luhn digit.", kinds=_NUMTEXT,
+             params={"keep_prefix": 8, "check": "luhn"}, validator=v.is_imei),
+    Category("imsi", "SIM subscriber identity (IMSI)", _t("imsi", "imsi_no", "imsi_number"), "check_id",
+             "Keep country and network code, replace the subscriber part.", kinds=_NUMTEXT,
+             params={"keep_prefix": 5, "check": "none"}, validator=v.is_imsi),
+    Category("iccid", "SIM card number (ICCID)", _t("iccid", "sim_no", "sim_number", "sim_serial"), "check_id",
+             "Keep the issuer, replace the serial number, recalculate the Luhn digit.", kinds=_NUMTEXT,
+             params={"keep_prefix": 7, "check": "luhn"}, validator=v.is_iccid),
+    Category("eid", "eSIM identity (EID)", _t("eid", "euicc_id"), "check_id",
+             "Keep the issuer, replace the serial number, recalculate the check digits.", kinds=_NUMTEXT,
+             params={"keep_prefix": 8, "check": "mod97"}, validator=v.is_eid),
+    Category("coordinates", "Geographic coordinate",
+             _t("latitude", "longitude", "lat", "lon", "lng", "site_latitude", "site_longitude", "geo_lat",
+                "geo_lon"), "nullify",
+             "A coordinate identifies a person's place only as a pair, and changing one half invents a place. "
+             "No supported method keeps pairs valid: set both to NULL or exclude them with a reason.",
+             kinds=("string", "int", "decimal", "float")),
+    Category("cell", "Cell or area identifier", _t("cell_id", "cellid", "lac", "cgi", "ecgi", "cell_global_id"),
+             "format_preserving", "Reveals location together with a subscriber. Usually also a technical key: decide "
+             "for all related tables together.", kinds=_NUMTEXT),
+    Category("customer_key", "Customer or contract key",
+             _t("customer_id", "cust_id", "custcode", "cust_code", "co_id", "contract_id", "contract_no",
+                "subscriber_id", "subs_id"),
+             "format_preserving", "A technical key may be referenced without a foreign key: review the logical "
+             "relationships first, then mask every member of the group together, or exclude it with a reason.",
+             kinds=_NUMTEXT),
+    Category("ambiguous_pin", "PIN (identity or secret)", "(?!)", "format_preserving",
+             "In Azerbaijan PIN may be the personal identity code (FIN) or an authentication secret: decide which.",
+             kinds=_NUMTEXT),
+]
+
+BY_ID = {c.id: c for c in [*CATEGORIES, *TELECOM]}
 
 _PERSON_TABLE = re.compile(
     _t("user", "users", "customer", "customers", "client", "clients", "person", "persons", "people",

@@ -18,14 +18,16 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from dbmasker.detect import validators as v
+from dbmasker.errors import InputError
 from dbmasker.masking import documents, lists
+from dbmasker.masking.contract import CANONICAL_METHODS, Contract, canonical_text
 from dbmasker.models import Column, MaskRule
 
 _LOWER = "abcdefghijklmnopqrstuvwxyz"
 _UPPER = _LOWER.upper()
 
 
-class MaskingError(ValueError):
+class MaskingError(InputError):
     """The value or configuration cannot be masked safely; the batch must not be written."""
 
 
@@ -33,7 +35,11 @@ class Keyed:
     """HMAC based pseudo randomness bound to a secret and a domain."""
 
     def __init__(self, secret: bytes, domain: str) -> None:
+        self._args = (secret, domain)
         self._base = hmac.new(secret, domain.encode() + b"\x00", hashlib.sha256)
+
+    def __reduce__(self) -> tuple:  # hash objects cannot be sent to helper processes
+        return Keyed, self._args
 
     def digest(self, value: str) -> bytes:
         h = self._base.copy()
@@ -233,19 +239,53 @@ def _tckn(s: str, k: Keyed, p: dict, c: Column) -> str:
     return "".join(map(str, d))
 
 
-_CARD_IN_TEXT = re.compile(r"\b(?:\d[ \-]?){13,19}\b")
-_PHONE_IN_TEXT = re.compile(r"(?<![\w.])\+?\d[\d ()\-]{7,16}\d(?![\w.])")
-_IBAN_IN_TEXT = re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b")
-_DATE_LIKE = re.compile(r"^\d{4}-\d{2}-\d{2}|^\d{2}[./-]\d{2}[./-]\d{4}")
+def _msisdn(s: str, k: Keyed, p: dict, c: Column) -> str:
+    """One mapping for every notation of an Azerbaijani number; the notation itself is kept."""
+    prefixes = tuple(x.strip() for x in str(p.get("prefixes", "")).split(",") if x.strip()) or v.AZ_PREFIXES
+    number = v.az_number(s, prefixes)
+    if number is None:
+        if p.get("other", "fail") == "phone":
+            return _phone(s, k, {}, c)
+        raise MaskingError(f"column {c.name}: a value is not a valid Azerbaijani number in national or "
+                           "international form. Review it, or set other = phone to mask it by shape")
+    operator, subscriber = number[:2], number[2:]
+    masked = f"{k.permute(int(subscriber), 10**7, f'az|{operator}'):07d}"
+    chars, digits = list(s), [i for i, ch in enumerate(s) if "0" <= ch <= "9"]
+    for position, digit in zip(digits[-7:], masked, strict=True):
+        chars[position] = digit
+    return "".join(chars)
+
+
+def _check_id(s: str, k: Keyed, p: dict, c: Column) -> str:
+    """Numeric identifier with a kept prefix and a recalculated check digit (IMEI, ICCID, IMSI, EID)."""
+    keep, check = int(p.get("keep_prefix", 0)), str(p.get("check", "none"))
+    size = {"none": 0, "luhn": 1, "mod97": 2}.get(check)
+    if size is None:
+        raise MaskingError(f"column {c.name}: unknown check '{check}'")
+    if not (s.isascii() and s.isdigit()) or len(s) < keep + size + 4:
+        raise MaskingError(f"column {c.name}: a value is not a complete numeric identifier")
+    if (check == "luhn" and not v.luhn_ok(s)) or (check == "mod97" and int(s) % 97 != 1):
+        raise MaskingError(f"column {c.name}: the check digit of a value is wrong, review it")
+    end = len(s) - size
+    body = s[:keep] + f"{k.permute(int(s[keep:end]), 10 ** (end - keep), f'{s[:keep]}|{len(s)}'):0{end - keep}d}"
+    if check == "luhn":
+        return body + next(d for d in "0123456789" if v.luhn_ok(body + d))
+    return body + (f"{98 - int(body + '00') % 97:02d}" if check == "mod97" else "")
+
+
+CARD_IN_TEXT = re.compile(r"\b(?:\d[ \-]?){13,19}\b")
+PHONE_IN_TEXT = re.compile(r"(?<![\w.])\+?\d[\d ()\-]{7,16}\d(?![\w.])")
+IBAN_IN_TEXT = re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b")
+DATE_LIKE = re.compile(r"^\d{4}-\d{2}-\d{2}|^\d{2}[./-]\d{2}[./-]\d{4}")
 
 
 def _text_scrub(s: str, k: Keyed, p: dict, c: Column) -> str:
     column = Column("text", "text", "string")
     s = v.EMAIL_RE.sub(lambda m: _email(m.group(), k, {}, column), s)
-    s = _IBAN_IN_TEXT.sub(lambda m: _iban(m.group(), k, {}, column), s)
-    s = _CARD_IN_TEXT.sub(lambda m: _credit_card(m.group(), k, {}, column)
+    s = IBAN_IN_TEXT.sub(lambda m: _iban(m.group(), k, {}, column), s)
+    s = CARD_IN_TEXT.sub(lambda m: _credit_card(m.group(), k, {}, column)
                           if v.is_credit_card(m.group().strip()) else m.group(), s)
-    return _PHONE_IN_TEXT.sub(lambda m: m.group() if _DATE_LIKE.match(m.group())
+    return PHONE_IN_TEXT.sub(lambda m: m.group() if DATE_LIKE.match(m.group())
                               else _phone(m.group(), k, {}, column), s)
 
 
@@ -258,6 +298,13 @@ class Method:
     fn: Callable | None = None
     unique_safe: bool = False  # distinct inputs stay distinct (collisions practically impossible)
     params: dict = field(default_factory=dict)  # default parameters, shown in the UI
+
+    def __reduce__(self) -> tuple:
+        return _method, (self.id,)
+
+
+def _method(method_id: str) -> Method:
+    return METHODS[method_id]
 
 
 _TEXT = ("string",)
@@ -280,6 +327,12 @@ METHODS: dict[str, Method] = {
         Method("email", "Fake email", _TEXT, "Unique address on a reserved domain.", _email, True,
                {"domain": "example.com"}),
         Method("phone", "Phone (keep prefix)", _NUMTEXT, "Keep the prefix, replace the rest.", _phone, True),
+        Method("msisdn", "Phone, one mapping for all AZ notations", _NUMTEXT,
+               "+994501234567, 0501234567 and 994501234567 stay the same subscriber.", _msisdn, True,
+               {"other": "fail"}),
+        Method("check_id", "Numbered identifier", _NUMTEXT,
+               "Keeps the first digits and recalculates the check digit (none, luhn or mod97).", _check_id, True,
+               {"keep_prefix": 0, "check": "none"}),
         Method("first_name", "First name from list", _TEXT, "Built-in first names.",
                _from_list("first_names")),
         Method("last_name", "Last name from list", _TEXT, "Built-in last names.", _from_list("last_names")),
@@ -371,11 +424,12 @@ def _numeric(method: str, value: Any, keyed: Keyed, params: dict, column: Column
 class Masker:
     """A rule bound to a column, ready to transform values."""
 
-    def __init__(self, rule: MaskRule, column: Column, secret: bytes) -> None:
+    def __init__(self, rule: MaskRule, column: Column, secret: bytes, contract: Contract | None = None) -> None:
         if rule.method not in METHODS:
             raise MaskingError(f"unknown masking method: {rule.method}")
         self.method = METHODS[rule.method]
         self.column = column
+        self.contract = contract
         self.params = {**self.method.params, **rule.params}
         if rule.method == "document":
             self.fields = self._document_fields(secret)
@@ -383,7 +437,16 @@ class Masker:
             self.params["_values"] = lists.resolve(str(self.params.get("list", "")))
         # equal values of one category mask equally, across tables and schemas
         domain = str(self.params.get("group") or f"{rule.method}:{rule.category}")
+        if contract is not None:  # the domain alone decides, so every path to a value agrees
+            domain = contract.domain(rule)
         self.keyed = Keyed(secret, domain)
+        self.scrubbers: dict[str, Masker] = {}
+        if rule.method in ("document", "text_scrub") and (contract is not None or self.params.get("canonical")):
+            for category, method in CANONICAL_METHODS.items():
+                part = contract.rule_for(category) if contract else None
+                part = part or MaskRule("text", method, {"other": "phone"} if method == "msisdn" else {}, category)
+                if part.method in METHODS and part.method not in ("document", "text_scrub"):
+                    self.scrubbers[category] = Masker(part, Column("text", "text", "string"), secret, contract)
 
     def __call__(self, value: Any) -> Any:
         method, column = self.method.id, self.column
@@ -397,7 +460,14 @@ class Masker:
             return self._constant()
         if method in ("date_shift", "date_year"):
             return _temporal(method, value, self.keyed, self.params)
+        if method == "text_scrub" and self.scrubbers:
+            if not isinstance(value, str):
+                raise MaskingError(f"column {column.name}: cannot scrub {type(value).__name__}")
+            return self._fitted(self._scrub_canonical(value))
         if method in ("number_noise", "random_number"):
+            if self.contract is not None and column.kind != "float":  # 1500.50 and 1500.5 are one number
+                plain = Decimal(canonical_text(format(Decimal(str(value)), "f")))
+                return _numeric(method, plain, self.keyed, self.params, column)
             return _numeric(method, value, self.keyed, self.params, column)
         if column.kind == "int":
             text = str(int(value))
@@ -409,13 +479,68 @@ class Masker:
             raise MaskingError(f"column {column.name}: cannot apply {method} to {type(value).__name__}")
         core = text.rstrip(" ") if column.kind == "string" else text  # CHAR(n) padding
         assert self.method.fn is not None
-        out = self.method.fn(core, self.keyed, self.params, column)
+        if self.contract is not None:
+            out = self._shared(canonical_text(core))
+        else:
+            out = self.method.fn(core, self.keyed, self.params, column)
         if column.kind == "string":
-            return _fit(out, column)
+            return self._fitted(out)
         try:
             return _convert_back(out, value, column)
         except (ValueError, ArithmeticError) as exc:
             raise MaskingError(f"column {column.name}: {method} produced a non-numeric value") from exc
+
+    # -- shared mappings ------------------------------------------------------------
+    def _fitted(self, text: str) -> str:
+        """Cut to the column size; under a shared contract a cut value would no longer match others."""
+        out = _fit(text, self.column)
+        if self.contract is not None and out != text:
+            raise MaskingError(f"column {self.column.name}: the shared mapping needs a longer column")
+        return out
+
+    def _shared(self, core: str) -> str:
+        """The result depends on the value only, never on the type or size of this column."""
+        neutral = Column(self.column.name, "text", "string")
+        assert self.method.fn is not None
+        out = self.method.fn(core, self.keyed, self.params, neutral)
+        if self.method.id == "format_preserving" and core.isdigit() and core[0] != "0":
+            keep = int(self.params.get("keep_prefix", 0))
+            for _ in range(1000):  # a number stays a number of the same length in text columns too
+                if out[0] != "0" or len(out) == 1:
+                    break
+                out = scramble(out, self.keyed, keep)
+        limit = self.column.int_max
+        if self.column.kind == "int" and limit is not None and out.lstrip("-").isdigit() and abs(int(out)) > limit:
+            raise MaskingError(f"column {self.column.name}: the shared mapping does not fit this number type")
+        return out
+
+    def _scrub_canonical(self, text: str) -> str:
+        """Emails, IBANs, cards and phones inside text, masked exactly like whole columns of them."""
+        parts = self.scrubbers
+        if v.az_number(text.strip()) and text.strip()[0] in "+09":
+            return parts["phone"](text) if "phone" in parts else text
+        if text.isdigit():
+            return text
+        done: list[str] = []
+
+        def keep(value: str) -> str:  # later patterns must not touch what is already masked
+            done.append(value)
+            return f"\ue000{chr(0xE100 + len(done) - 1)}\ue001"
+
+        def swap(category: str, value: str) -> str:
+            return keep(str(parts[category](value))) if category in parts else value
+
+        if len(re.findall(r"[@\d]", text)) and not re.search("[\ue000-\uf8ff]", text):
+            text = v.EMAIL_RE.sub(lambda m: swap("email", m.group()), text)
+            text = IBAN_IN_TEXT.sub(
+                lambda m: swap("iban", m.group()) if v.is_iban(m.group()) else m.group(), text)
+            text = CARD_IN_TEXT.sub(lambda m: swap("credit_card", m.group().strip()) + " " * (
+                len(m.group()) - len(m.group().rstrip())) if v.is_credit_card(m.group().strip())
+                else m.group(), text)
+            text = PHONE_IN_TEXT.sub(lambda m: m.group() if DATE_LIKE.match(m.group())
+                                      else swap("phone", m.group()), text)
+            return re.sub("\ue000(.)\ue001", lambda m: done[ord(m.group(1)) - 0xE100], text, flags=re.DOTALL)
+        return _text_scrub(text, self.keyed, {}, self.column)
 
     # -- documents ----------------------------------------------------------------
     def _document_fields(self, secret: bytes) -> dict[str, dict]:
@@ -440,7 +565,7 @@ class Masker:
             if kind not in METHODS[rule.method].kinds:
                 rule = MaskRule(rule.column, "format_preserving", {}, rule.category)
             column = Column(rule.column, kind, kind)
-            field_["maskers"][kind] = Masker(rule, column, field_["secret"])
+            field_["maskers"][kind] = Masker(rule, column, field_["secret"], self.contract)
         return field_["maskers"][kind]
 
     def _leaf_value(self, field_: dict, leaf: documents.Leaf) -> str | None:
@@ -469,6 +594,8 @@ class Masker:
         return str(self._inner(field_, "string")(leaf.value))
 
     def _scrub(self, text: str) -> str:
+        if self.scrubbers:
+            return self._scrub_canonical(text)
         if text.isdigit():  # bare numbers are usually identifiers of records, not phones
             return text
         return _text_scrub(text, self.keyed, {}, self.column)
@@ -519,6 +646,17 @@ class Masker:
 
 def default_params(method: str, category_params: dict | None = None) -> dict:
     return {**METHODS[method].params, **(category_params or {})}
+
+
+def rule_from(column: Column, finding) -> MaskRule:
+    """The rule for a finding: its own method when it names one, otherwise the category's."""
+    from dbmasker.detect.rules import BY_ID
+
+    known = BY_ID.get(finding.category)
+    special = known is None or finding.method != known.method or bool(finding.params)
+    if special and column.kind in METHODS[finding.method].kinds:
+        return MaskRule(column.name, finding.method, dict(finding.params), finding.category)
+    return suggest_rule(column, finding.category, finding.params)
 
 
 def suggest_rule(column: Column, category_id: str, found_params: dict | None = None) -> MaskRule:

@@ -1,10 +1,10 @@
 """Warnings about places that keep real values."""
 
 import pytest
+from support import ApprovedRunner
 from test_integration import ENGINES, Db, options
 
 from dbmasker.engine.copies import _looks_like_copy, find_copies
-from dbmasker.engine.runner import JobRunner
 from dbmasker.models import MaskPlan, MaskRule, TablePlan
 
 
@@ -74,6 +74,6 @@ def test_copies_are_reported_and_left_alone(db):
     assert all(word in text for word in expected), text
     assert "person1@" not in text  # warnings never carry values
 
-    result = JobRunner(db.config, plan, options(dry_run=True)).run()
+    result = ApprovedRunner(db.config, plan, options(dry_run=True)).run()
     assert result.ok and any("looks like a copy" in i.message for i in result.issues)
     assert db.fetch("dbm_t_src_bak", ["email"], ["id"])[1][0] == "person1@corp.az"

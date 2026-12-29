@@ -1,0 +1,42 @@
+# Opt-in: evidence from licensed or externally provided DISPOSABLE databases (for example Oracle 10g, 12c, 19c).
+# Runs only by hand, on your own runner. Server and password come from the protected environment
+# "disposable-databases": nothing about a database is stored in this repository.
+name: Version matrix (external)
+
+on:
+  workflow_dispatch:
+    inputs:
+      engine:
+        description: Engine
+        type: choice
+        options: [oracle, postgresql, mssql, mysql]
+      disposable:
+        description: The database is disposable, isolated and holds only synthetic data
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  evidence:
+    if: inputs.disposable
+    runs-on: [self-hosted, dbmasker]
+    environment: disposable-databases
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m venv .venv && .venv/bin/pip install -q -e ".[dev]"
+      - run: |
+          DBM_MATRIX_KEY="$(openssl rand -hex 32)"
+          echo "::add-mask::$DBM_MATRIX_KEY"
+          export DBM_MATRIX_KEY
+          .venv/bin/python tests/version_matrix.py "$ENGINE" "$TARGET" evidence.json
+        env:
+          ENGINE: ${{ inputs.engine }}
+          TARGET: ${{ secrets.DBM_EXTERNAL_TARGET }}  # host:port:database:user
+          DBMASKER_TEST_PASSWORD: ${{ secrets.DBM_EXTERNAL_PASSWORD }}
+          DBMASKER_ORACLE_CLIENT: ${{ vars.DBM_ORACLE_CLIENT }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: version-evidence
+          path: evidence.json

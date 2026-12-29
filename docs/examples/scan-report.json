@@ -1,0 +1,1309 @@
+{
+  "status": "COMPLETE, REVIEW NEEDED: 8 sampled",
+  "source": "PostgreSQL postgres@127.0.0.1:55432/dbm_demo_docs",
+  "findings": [
+    {
+      "schema": "billing",
+      "table": "accounts",
+      "column": "iban",
+      "data_type": "character varying(34)",
+      "category": "iban",
+      "confidence": "High",
+      "score": 1.0,
+      "evidence": "column name; 100% of sampled values match",
+      "method": "iban",
+      "advice": "Replace with a checksum-valid IBAN of the same country.",
+      "row_estimate": 2000,
+      "params": {},
+      "sensitivity": "critical",
+      "action": "mask",
+      "reasons": [
+        "name:iban",
+        "value:iban"
+      ],
+      "matches": 225,
+      "examined": 225
+    },
+    {
+      "schema": "billing",
+      "table": "payments",
+      "column": "card_number",
+      "data_type": "character varying(19)",
+      "category": "credit_card",
+      "confidence": "High",
+      "score": 1.0,
+      "evidence": "column name; 100% of sampled values match",
+      "method": "credit_card",
+      "advice": "PCI DSS: PAN must be unreadable outside production. Luhn-valid replacement keeps applications working.",
+      "row_estimate": 10000,
+      "params": {},
+      "sensitivity": "critical",
+      "action": "mask",
+      "reasons": [
+        "name:credit_card",
+        "value:credit_card"
+      ],
+      "matches": 225,
+      "examined": 225
+    },
+    {
+      "schema": "crm",
+      "table": "contracts",
+      "column": "msisdn",
+      "data_type": "character varying(20)",
+      "category": "phone",
+      "confidence": "High",
+      "score": 1.0,
+      "evidence": "225 of 225 values match (name:phone, value:az_number)",
+      "method": "msisdn",
+      "advice": "Keep the country/operator prefix, replace the subscriber digits.",
+      "row_estimate": 2000,
+      "params": {
+        "other": "fail"
+      },
+      "sensitivity": "high",
+      "action": "mask",
+      "reasons": [
+        "name:phone",
+        "value:az_number"
+      ],
+      "matches": 225,
+      "examined": 225
+    },
+    {
+      "schema": "crm",
+      "table": "customers",
+      "column": "email",
+      "data_type": "character varying(120)",
+      "category": "email",
+      "confidence": "High",
+      "score": 1.0,
+      "evidence": "column name; 100% of sampled values match",
+      "method": "email",
+      "advice": "Deterministic fake addresses on a reserved domain so no real mail can be sent.",
+      "row_estimate": 2000,
+      "params": {},
+      "sensitivity": "high",
+      "action": "mask",
+      "reasons": [
+        "name:email",
+        "value:email"
+      ],
+      "matches": 225,
+      "examined": 225
+    },
+    {
+      "schema": "crm",
+      "table": "customers",
+      "column": "fin_code",
+      "data_type": "character varying(7)",
+      "category": "national_id",
+      "confidence": "High",
+      "score": 1.0,
+      "evidence": "column name; 99% of sampled values match",
+      "method": "format_preserving",
+      "advice": "Direct identifier (GDPR Art. 87, AZ Law on Personal Data). Keep format only.",
+      "row_estimate": 2000,
+      "params": {},
+      "sensitivity": "critical",
+      "action": "mask",
+      "reasons": [
+        "name:national_id",
+        "value:national_id"
+      ],
+      "matches": 222,
+      "examined": 225
+    },
+    {
+      "schema": "network",
+      "table": "cdr",
+      "column": "a_number",
+      "data_type": "character varying(20)",
+      "category": "phone",
+      "confidence": "High",
+      "score": 1.0,
+      "evidence": "225 of 225 values match (name:phone, value:az_number)",
+      "method": "msisdn",
+      "advice": "Keep the country/operator prefix, replace the subscriber digits.",
+      "row_estimate": 40000,
+      "params": {
+        "other": "fail"
+      },
+      "sensitivity": "high",
+      "action": "mask",
+      "reasons": [
+        "name:phone",
+        "value:az_number"
+      ],
+      "matches": 225,
+      "examined": 225
+    },
+    {
+      "schema": "network",
+      "table": "cdr",
+      "column": "b_number",
+      "data_type": "character varying(20)",
+      "category": "phone",
+      "confidence": "High",
+      "score": 1.0,
+      "evidence": "225 of 225 values match (name:phone, value:az_number)",
+      "method": "msisdn",
+      "advice": "Keep the country/operator prefix, replace the subscriber digits.",
+      "row_estimate": 40000,
+      "params": {
+        "other": "fail"
+      },
+      "sensitivity": "high",
+      "action": "mask",
+      "reasons": [
+        "name:phone",
+        "value:az_number"
+      ],
+      "matches": 225,
+      "examined": 225
+    },
+    {
+      "schema": "network",
+      "table": "sim_cards",
+      "column": "iccid",
+      "data_type": "character varying(20)",
+      "category": "iccid",
+      "confidence": "High",
+      "score": 1.0,
+      "evidence": "225 of 225 values match (name:iccid, value:valid)",
+      "method": "check_id",
+      "advice": "Keep the issuer, replace the serial number, recalculate the Luhn digit.",
+      "row_estimate": 2000,
+      "params": {
+        "keep_prefix": 7,
+        "check": "luhn"
+      },
+      "sensitivity": "high",
+      "action": "mask",
+      "reasons": [
+        "name:iccid",
+        "value:valid"
+      ],
+      "matches": 225,
+      "examined": 225
+    },
+    {
+      "schema": "network",
+      "table": "sim_cards",
+      "column": "imsi",
+      "data_type": "character varying(15)",
+      "category": "imsi",
+      "confidence": "High",
+      "score": 1.0,
+      "evidence": "225 of 225 values match (name:imsi, value:valid)",
+      "method": "check_id",
+      "advice": "Keep country and network code, replace the subscriber part.",
+      "row_estimate": 2000,
+      "params": {
+        "keep_prefix": 5,
+        "check": "none"
+      },
+      "sensitivity": "high",
+      "action": "mask",
+      "reasons": [
+        "name:imsi",
+        "value:valid"
+      ],
+      "matches": 225,
+      "examined": 225
+    },
+    {
+      "schema": "network",
+      "table": "sim_cards",
+      "column": "msisdn",
+      "data_type": "character varying(20)",
+      "category": "phone",
+      "confidence": "High",
+      "score": 1.0,
+      "evidence": "225 of 225 values match (name:phone, value:az_number)",
+      "method": "msisdn",
+      "advice": "Keep the country/operator prefix, replace the subscriber digits.",
+      "row_estimate": 2000,
+      "params": {
+        "other": "fail"
+      },
+      "sensitivity": "high",
+      "action": "mask",
+      "reasons": [
+        "name:phone",
+        "value:az_number"
+      ],
+      "matches": 225,
+      "examined": 225
+    },
+    {
+      "schema": "crm",
+      "table": "notes",
+      "column": "note_text",
+      "data_type": "text",
+      "category": "free_text",
+      "confidence": "Medium",
+      "score": 0.76,
+      "evidence": "column name; phone inside 66% of values",
+      "method": "text_scrub",
+      "advice": "Free text often hides emails, phones and card numbers: scrub them in place.",
+      "row_estimate": 2000,
+      "params": {
+        "canonical": true
+      },
+      "sensitivity": "high",
+      "action": "mask",
+      "reasons": [
+        "name:free_text",
+        "embedded:phone"
+      ],
+      "matches": 149,
+      "examined": 225
+    },
+    {
+      "schema": "billing",
+      "table": "accounts",
+      "column": "balance",
+      "data_type": "numeric(12,2)",
+      "category": "salary",
+      "confidence": "Medium",
+      "score": 0.7,
+      "evidence": "column name",
+      "method": "number_noise",
+      "advice": "Financial data: add noise so totals stay plausible.",
+      "row_estimate": 2000,
+      "params": {},
+      "sensitivity": "normal",
+      "action": "mask",
+      "reasons": [
+        "name:salary"
+      ],
+      "matches": 0,
+      "examined": 225
+    },
+    {
+      "schema": "billing",
+      "table": "accounts",
+      "column": "customer_id",
+      "data_type": "bigint",
+      "category": "customer_key",
+      "confidence": "Medium",
+      "score": 0.7,
+      "evidence": "0 of 225 values match (name:customer_key, technical_key)",
+      "method": "format_preserving",
+      "advice": "A technical key may be referenced without a foreign key: review the logical relationships first, then mask every member of the group together, or exclude it with a reason.",
+      "row_estimate": 2000,
+      "params": {},
+      "sensitivity": "high",
+      "action": "review",
+      "reasons": [
+        "name:customer_key",
+        "technical_key"
+      ],
+      "matches": 0,
+      "examined": 225
+    },
+    {
+      "schema": "billing",
+      "table": "payments",
+      "column": "contract_id",
+      "data_type": "bigint",
+      "category": "customer_key",
+      "confidence": "Medium",
+      "score": 0.7,
+      "evidence": "0 of 225 values match (name:customer_key, technical_key)",
+      "method": "format_preserving",
+      "advice": "A technical key may be referenced without a foreign key: review the logical relationships first, then mask every member of the group together, or exclude it with a reason.",
+      "row_estimate": 10000,
+      "params": {},
+      "sensitivity": "high",
+      "action": "review",
+      "reasons": [
+        "name:customer_key",
+        "technical_key"
+      ],
+      "matches": 0,
+      "examined": 225
+    },
+    {
+      "schema": "crm",
+      "table": "contracts",
+      "column": "contract_id",
+      "data_type": "bigint",
+      "category": "customer_key",
+      "confidence": "Medium",
+      "score": 0.7,
+      "evidence": "0 of 225 values match (name:customer_key, technical_key)",
+      "method": "format_preserving",
+      "advice": "A technical key may be referenced without a foreign key: review the logical relationships first, then mask every member of the group together, or exclude it with a reason.",
+      "row_estimate": 2000,
+      "params": {},
+      "sensitivity": "high",
+      "action": "review",
+      "reasons": [
+        "name:customer_key",
+        "technical_key"
+      ],
+      "matches": 0,
+      "examined": 225
+    },
+    {
+      "schema": "crm",
+      "table": "contracts",
+      "column": "customer_id",
+      "data_type": "bigint",
+      "category": "customer_key",
+      "confidence": "Medium",
+      "score": 0.7,
+      "evidence": "0 of 225 values match (name:customer_key, technical_key)",
+      "method": "format_preserving",
+      "advice": "A technical key may be referenced without a foreign key: review the logical relationships first, then mask every member of the group together, or exclude it with a reason.",
+      "row_estimate": 2000,
+      "params": {},
+      "sensitivity": "high",
+      "action": "review",
+      "reasons": [
+        "name:customer_key",
+        "technical_key"
+      ],
+      "matches": 0,
+      "examined": 225
+    },
+    {
+      "schema": "crm",
+      "table": "customers",
+      "column": "address",
+      "data_type": "character varying(200)",
+      "category": "address",
+      "confidence": "Medium",
+      "score": 0.7,
+      "evidence": "column name",
+      "method": "address",
+      "advice": "Replace with a synthetic street address.",
+      "row_estimate": 2000,
+      "params": {},
+      "sensitivity": "high",
+      "action": "mask",
+      "reasons": [
+        "name:address"
+      ],
+      "matches": 0,
+      "examined": 225
+    },
+    {
+      "schema": "crm",
+      "table": "customers",
+      "column": "birth_date",
+      "data_type": "date",
+      "category": "birth_date",
+      "confidence": "Medium",
+      "score": 0.7,
+      "evidence": "column name",
+      "method": "date_shift",
+      "advice": "Quasi-identifier: shift by a random number of days, age distribution stays realistic.",
+      "row_estimate": 2000,
+      "params": {},
+      "sensitivity": "high",
+      "action": "mask",
+      "reasons": [
+        "name:birth_date"
+      ],
+      "matches": 0,
+      "examined": 225
+    },
+    {
+      "schema": "crm",
+      "table": "customers",
+      "column": "customer_id",
+      "data_type": "bigint",
+      "category": "customer_key",
+      "confidence": "Medium",
+      "score": 0.7,
+      "evidence": "0 of 225 values match (name:customer_key, technical_key)",
+      "method": "format_preserving",
+      "advice": "A technical key may be referenced without a foreign key: review the logical relationships first, then mask every member of the group together, or exclude it with a reason.",
+      "row_estimate": 2000,
+      "params": {},
+      "sensitivity": "high",
+      "action": "review",
+      "reasons": [
+        "name:customer_key",
+        "technical_key"
+      ],
+      "matches": 0,
+      "examined": 225
+    },
+    {
+      "schema": "crm",
+      "table": "customers",
+      "column": "first_name",
+      "data_type": "character varying(60)",
+      "category": "first_name",
+      "confidence": "Medium",
+      "score": 0.7,
+      "evidence": "column name",
+      "method": "first_name",
+      "advice": "Deterministic replacement from a name list.",
+      "row_estimate": 2000,
+      "params": {},
+      "sensitivity": "normal",
+      "action": "mask",
+      "reasons": [
+        "name:first_name"
+      ],
+      "matches": 0,
+      "examined": 225
+    },
+    {
+      "schema": "crm",
+      "table": "customers",
+      "column": "last_name",
+      "data_type": "character varying(60)",
+      "category": "last_name",
+      "confidence": "Medium",
+      "score": 0.7,
+      "evidence": "column name",
+      "method": "last_name",
+      "advice": "Deterministic replacement from a surname list.",
+      "row_estimate": 2000,
+      "params": {},
+      "sensitivity": "normal",
+      "action": "mask",
+      "reasons": [
+        "name:last_name"
+      ],
+      "matches": 0,
+      "examined": 225
+    },
+    {
+      "schema": "crm",
+      "table": "notes",
+      "column": "customer_id",
+      "data_type": "bigint",
+      "category": "customer_key",
+      "confidence": "Medium",
+      "score": 0.7,
+      "evidence": "0 of 225 values match (name:customer_key, technical_key)",
+      "method": "format_preserving",
+      "advice": "A technical key may be referenced without a foreign key: review the logical relationships first, then mask every member of the group together, or exclude it with a reason.",
+      "row_estimate": 2000,
+      "params": {},
+      "sensitivity": "high",
+      "action": "review",
+      "reasons": [
+        "name:customer_key",
+        "technical_key"
+      ],
+      "matches": 0,
+      "examined": 225
+    },
+    {
+      "schema": "network",
+      "table": "cdr",
+      "column": "cell_id",
+      "data_type": "character varying(12)",
+      "category": "cell",
+      "confidence": "Medium",
+      "score": 0.7,
+      "evidence": "0 of 225 values match (name:cell, technical_key)",
+      "method": "format_preserving",
+      "advice": "Reveals location together with a subscriber. Usually also a technical key: decide for all related tables together.",
+      "row_estimate": 40000,
+      "params": {},
+      "sensitivity": "high",
+      "action": "review",
+      "reasons": [
+        "name:cell",
+        "technical_key"
+      ],
+      "matches": 0,
+      "examined": 225
+    }
+  ],
+  "readiness": {
+    "coverage": [],
+    "decisions": [
+      "billing.accounts.customer_id: customer_key (Medium confidence, high sensitivity) needs a review",
+      "billing.payments.contract_id: customer_key (Medium confidence, high sensitivity) needs a review",
+      "crm.contracts.contract_id: customer_key (Medium confidence, high sensitivity) needs a review",
+      "crm.contracts.customer_id: customer_key (Medium confidence, high sensitivity) needs a review",
+      "crm.customers.customer_id: customer_key (Medium confidence, high sensitivity) needs a review",
+      "crm.notes.customer_id: customer_key (Medium confidence, high sensitivity) needs a review",
+      "network.cdr.cell_id: cell (Medium confidence, high sensitivity) needs a review"
+    ],
+    "unresolved": [],
+    "below_threshold": []
+  },
+  "coverage": {
+    "scan_id": "564ca8422fea02ca",
+    "created": "2026-12-29T11:54:46",
+    "tool": "2.0.0",
+    "schemas": [],
+    "inventory": [],
+    "profile": "az_telecom",
+    "mode": "spread",
+    "sample": 200,
+    "only_tables": [],
+    "custom_rules": 0,
+    "disabled_rules": [],
+    "server": "14.25 (Debian 14.25-1.pgdg13+1)",
+    "identity": {
+      "engine": "postgresql",
+      "fields": {
+        "system_identifier": "7724604444392099878",
+        "database": "dbm_demo_docs",
+        "database_oid": "26929"
+      },
+      "node": {
+        "address": "172.20.0.4",
+        "port": "5432"
+      }
+    },
+    "cancelled": false,
+    "problems": [],
+    "tables": [
+      {
+        "schema": "billing",
+        "table": "accounts",
+        "status": "sampled",
+        "rows_examined": 225,
+        "row_estimate": 2000,
+        "method": "8 key regions and the last rows",
+        "detail": "",
+        "fingerprint": "2e82a44967eaff4a1da14d104dc0084b",
+        "columns": [
+          {
+            "name": "account_id",
+            "data_type": "bigint",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 0
+          },
+          {
+            "name": "customer_id",
+            "data_type": "bigint",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 0
+          },
+          {
+            "name": "iban",
+            "data_type": "character varying(34)",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 28
+          },
+          {
+            "name": "balance",
+            "data_type": "numeric(12,2)",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 0
+          }
+        ]
+      },
+      {
+        "schema": "billing",
+        "table": "payments",
+        "status": "sampled",
+        "rows_examined": 225,
+        "row_estimate": 10000,
+        "method": "8 key regions and the last rows",
+        "detail": "",
+        "fingerprint": "9dfa2f65e71aabda4c457a2900cccd88",
+        "columns": [
+          {
+            "name": "payment_id",
+            "data_type": "bigint",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 0
+          },
+          {
+            "name": "contract_id",
+            "data_type": "bigint",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 0
+          },
+          {
+            "name": "card_number",
+            "data_type": "character varying(19)",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 16
+          },
+          {
+            "name": "amount",
+            "data_type": "numeric(12,2)",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 0
+          },
+          {
+            "name": "paid_at",
+            "data_type": "timestamp without time zone",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 0
+          }
+        ]
+      },
+      {
+        "schema": "crm",
+        "table": "contracts",
+        "status": "sampled",
+        "rows_examined": 225,
+        "row_estimate": 2000,
+        "method": "8 key regions and the last rows",
+        "detail": "",
+        "fingerprint": "920d2a88c4f9d721cfff32676a8ab9a7",
+        "columns": [
+          {
+            "name": "contract_id",
+            "data_type": "bigint",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 0
+          },
+          {
+            "name": "customer_id",
+            "data_type": "bigint",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 0
+          },
+          {
+            "name": "msisdn",
+            "data_type": "character varying(20)",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 13
+          },
+          {
+            "name": "tariff_code",
+            "data_type": "character varying(12)",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 2
+          },
+          {
+            "name": "signed_on",
+            "data_type": "date",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 0
+          }
+        ]
+      },
+      {
+        "schema": "crm",
+        "table": "customers",
+        "status": "sampled",
+        "rows_examined": 225,
+        "row_estimate": 2000,
+        "method": "8 key regions and the last rows",
+        "detail": "",
+        "fingerprint": "259c12d0ad9778f1863ae2dbad161787",
+        "columns": [
+          {
+            "name": "customer_id",
+            "data_type": "bigint",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 0
+          },
+          {
+            "name": "first_name",
+            "data_type": "character varying(60)",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 6
+          },
+          {
+            "name": "last_name",
+            "data_type": "character varying(60)",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 11
+          },
+          {
+            "name": "fin_code",
+            "data_type": "character varying(7)",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 7
+          },
+          {
+            "name": "email",
+            "data_type": "character varying(120)",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 19
+          },
+          {
+            "name": "birth_date",
+            "data_type": "date",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 0
+          },
+          {
+            "name": "address",
+            "data_type": "character varying(200)",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 16
+          },
+          {
+            "name": "status",
+            "data_type": "character varying(10)",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 6
+          }
+        ]
+      },
+      {
+        "schema": "crm",
+        "table": "notes",
+        "status": "sampled",
+        "rows_examined": 225,
+        "row_estimate": 2000,
+        "method": "8 key regions and the last rows",
+        "detail": "",
+        "fingerprint": "6b925e6512a2ddac4b087af024fbfd88",
+        "columns": [
+          {
+            "name": "note_id",
+            "data_type": "bigint",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 0
+          },
+          {
+            "name": "customer_id",
+            "data_type": "bigint",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 0
+          },
+          {
+            "name": "note_text",
+            "data_type": "text",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 56
+          }
+        ]
+      },
+      {
+        "schema": "network",
+        "table": "cdr",
+        "status": "sampled",
+        "rows_examined": 225,
+        "row_estimate": 40000,
+        "method": "8 key regions and the last rows",
+        "detail": "",
+        "fingerprint": "055e2884560d2f9989d6fb45b7768e16",
+        "columns": [
+          {
+            "name": "cdr_id",
+            "data_type": "bigint",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 0
+          },
+          {
+            "name": "a_number",
+            "data_type": "character varying(20)",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 13
+          },
+          {
+            "name": "b_number",
+            "data_type": "character varying(20)",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 13
+          },
+          {
+            "name": "cell_id",
+            "data_type": "character varying(12)",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 7
+          },
+          {
+            "name": "started_at",
+            "data_type": "timestamp without time zone",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 0
+          },
+          {
+            "name": "seconds",
+            "data_type": "integer",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 0
+          }
+        ]
+      },
+      {
+        "schema": "network",
+        "table": "cell_sites",
+        "status": "sampled",
+        "rows_examined": 50,
+        "row_estimate": 50,
+        "method": "first rows",
+        "detail": "",
+        "fingerprint": "b806ec123400521b208bc5b85a1f0f2f",
+        "columns": [
+          {
+            "name": "site_id",
+            "data_type": "integer",
+            "status": "sampled",
+            "values": 50,
+            "detail": "",
+            "longest": 0
+          },
+          {
+            "name": "site_code",
+            "data_type": "character varying(12)",
+            "status": "sampled",
+            "values": 50,
+            "detail": "",
+            "longest": 8
+          },
+          {
+            "name": "technology",
+            "data_type": "character varying(4)",
+            "status": "sampled",
+            "values": 50,
+            "detail": "",
+            "longest": 3
+          }
+        ]
+      },
+      {
+        "schema": "network",
+        "table": "sim_cards",
+        "status": "sampled",
+        "rows_examined": 225,
+        "row_estimate": 2000,
+        "method": "8 key regions and the last rows",
+        "detail": "",
+        "fingerprint": "c763523290216f6bb37f47e0d1897396",
+        "columns": [
+          {
+            "name": "sim_id",
+            "data_type": "bigint",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 0
+          },
+          {
+            "name": "iccid",
+            "data_type": "character varying(20)",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 19
+          },
+          {
+            "name": "imsi",
+            "data_type": "character varying(15)",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 15
+          },
+          {
+            "name": "msisdn",
+            "data_type": "character varying(20)",
+            "status": "sampled",
+            "values": 225,
+            "detail": "",
+            "longest": 13
+          }
+        ]
+      }
+    ],
+    "candidates": [
+      {
+        "schema": "billing",
+        "table": "accounts",
+        "column": "iban",
+        "category": "iban",
+        "confidence": "High",
+        "sensitivity": "critical",
+        "action": "mask",
+        "reasons": [
+          "name:iban",
+          "value:iban"
+        ],
+        "matches": 225,
+        "examined": 225
+      },
+      {
+        "schema": "billing",
+        "table": "payments",
+        "column": "card_number",
+        "category": "credit_card",
+        "confidence": "High",
+        "sensitivity": "critical",
+        "action": "mask",
+        "reasons": [
+          "name:credit_card",
+          "value:credit_card"
+        ],
+        "matches": 225,
+        "examined": 225
+      },
+      {
+        "schema": "crm",
+        "table": "contracts",
+        "column": "msisdn",
+        "category": "phone",
+        "confidence": "High",
+        "sensitivity": "high",
+        "action": "mask",
+        "reasons": [
+          "name:phone",
+          "value:az_number"
+        ],
+        "matches": 225,
+        "examined": 225
+      },
+      {
+        "schema": "crm",
+        "table": "customers",
+        "column": "email",
+        "category": "email",
+        "confidence": "High",
+        "sensitivity": "high",
+        "action": "mask",
+        "reasons": [
+          "name:email",
+          "value:email"
+        ],
+        "matches": 225,
+        "examined": 225
+      },
+      {
+        "schema": "crm",
+        "table": "customers",
+        "column": "fin_code",
+        "category": "national_id",
+        "confidence": "High",
+        "sensitivity": "critical",
+        "action": "mask",
+        "reasons": [
+          "name:national_id",
+          "value:national_id"
+        ],
+        "matches": 222,
+        "examined": 225
+      },
+      {
+        "schema": "network",
+        "table": "cdr",
+        "column": "a_number",
+        "category": "phone",
+        "confidence": "High",
+        "sensitivity": "high",
+        "action": "mask",
+        "reasons": [
+          "name:phone",
+          "value:az_number"
+        ],
+        "matches": 225,
+        "examined": 225
+      },
+      {
+        "schema": "network",
+        "table": "cdr",
+        "column": "b_number",
+        "category": "phone",
+        "confidence": "High",
+        "sensitivity": "high",
+        "action": "mask",
+        "reasons": [
+          "name:phone",
+          "value:az_number"
+        ],
+        "matches": 225,
+        "examined": 225
+      },
+      {
+        "schema": "network",
+        "table": "sim_cards",
+        "column": "iccid",
+        "category": "iccid",
+        "confidence": "High",
+        "sensitivity": "high",
+        "action": "mask",
+        "reasons": [
+          "name:iccid",
+          "value:valid"
+        ],
+        "matches": 225,
+        "examined": 225
+      },
+      {
+        "schema": "network",
+        "table": "sim_cards",
+        "column": "imsi",
+        "category": "imsi",
+        "confidence": "High",
+        "sensitivity": "high",
+        "action": "mask",
+        "reasons": [
+          "name:imsi",
+          "value:valid"
+        ],
+        "matches": 225,
+        "examined": 225
+      },
+      {
+        "schema": "network",
+        "table": "sim_cards",
+        "column": "msisdn",
+        "category": "phone",
+        "confidence": "High",
+        "sensitivity": "high",
+        "action": "mask",
+        "reasons": [
+          "name:phone",
+          "value:az_number"
+        ],
+        "matches": 225,
+        "examined": 225
+      },
+      {
+        "schema": "crm",
+        "table": "notes",
+        "column": "note_text",
+        "category": "free_text",
+        "confidence": "Medium",
+        "sensitivity": "high",
+        "action": "mask",
+        "reasons": [
+          "name:free_text",
+          "embedded:phone"
+        ],
+        "matches": 149,
+        "examined": 225
+      },
+      {
+        "schema": "billing",
+        "table": "accounts",
+        "column": "balance",
+        "category": "salary",
+        "confidence": "Medium",
+        "sensitivity": "normal",
+        "action": "mask",
+        "reasons": [
+          "name:salary"
+        ],
+        "matches": 0,
+        "examined": 225
+      },
+      {
+        "schema": "billing",
+        "table": "accounts",
+        "column": "customer_id",
+        "category": "customer_key",
+        "confidence": "Medium",
+        "sensitivity": "high",
+        "action": "review",
+        "reasons": [
+          "name:customer_key",
+          "technical_key"
+        ],
+        "matches": 0,
+        "examined": 225
+      },
+      {
+        "schema": "billing",
+        "table": "payments",
+        "column": "contract_id",
+        "category": "customer_key",
+        "confidence": "Medium",
+        "sensitivity": "high",
+        "action": "review",
+        "reasons": [
+          "name:customer_key",
+          "technical_key"
+        ],
+        "matches": 0,
+        "examined": 225
+      },
+      {
+        "schema": "crm",
+        "table": "contracts",
+        "column": "contract_id",
+        "category": "customer_key",
+        "confidence": "Medium",
+        "sensitivity": "high",
+        "action": "review",
+        "reasons": [
+          "name:customer_key",
+          "technical_key"
+        ],
+        "matches": 0,
+        "examined": 225
+      },
+      {
+        "schema": "crm",
+        "table": "contracts",
+        "column": "customer_id",
+        "category": "customer_key",
+        "confidence": "Medium",
+        "sensitivity": "high",
+        "action": "review",
+        "reasons": [
+          "name:customer_key",
+          "technical_key"
+        ],
+        "matches": 0,
+        "examined": 225
+      },
+      {
+        "schema": "crm",
+        "table": "customers",
+        "column": "address",
+        "category": "address",
+        "confidence": "Medium",
+        "sensitivity": "high",
+        "action": "mask",
+        "reasons": [
+          "name:address"
+        ],
+        "matches": 0,
+        "examined": 225
+      },
+      {
+        "schema": "crm",
+        "table": "customers",
+        "column": "birth_date",
+        "category": "birth_date",
+        "confidence": "Medium",
+        "sensitivity": "high",
+        "action": "mask",
+        "reasons": [
+          "name:birth_date"
+        ],
+        "matches": 0,
+        "examined": 225
+      },
+      {
+        "schema": "crm",
+        "table": "customers",
+        "column": "customer_id",
+        "category": "customer_key",
+        "confidence": "Medium",
+        "sensitivity": "high",
+        "action": "review",
+        "reasons": [
+          "name:customer_key",
+          "technical_key"
+        ],
+        "matches": 0,
+        "examined": 225
+      },
+      {
+        "schema": "crm",
+        "table": "customers",
+        "column": "first_name",
+        "category": "first_name",
+        "confidence": "Medium",
+        "sensitivity": "normal",
+        "action": "mask",
+        "reasons": [
+          "name:first_name"
+        ],
+        "matches": 0,
+        "examined": 225
+      },
+      {
+        "schema": "crm",
+        "table": "customers",
+        "column": "last_name",
+        "category": "last_name",
+        "confidence": "Medium",
+        "sensitivity": "normal",
+        "action": "mask",
+        "reasons": [
+          "name:last_name"
+        ],
+        "matches": 0,
+        "examined": 225
+      },
+      {
+        "schema": "crm",
+        "table": "notes",
+        "column": "customer_id",
+        "category": "customer_key",
+        "confidence": "Medium",
+        "sensitivity": "high",
+        "action": "review",
+        "reasons": [
+          "name:customer_key",
+          "technical_key"
+        ],
+        "matches": 0,
+        "examined": 225
+      },
+      {
+        "schema": "network",
+        "table": "cdr",
+        "column": "cell_id",
+        "category": "cell",
+        "confidence": "Medium",
+        "sensitivity": "high",
+        "action": "review",
+        "reasons": [
+          "name:cell",
+          "technical_key"
+        ],
+        "matches": 0,
+        "examined": 225
+      }
+    ]
+  }
+}

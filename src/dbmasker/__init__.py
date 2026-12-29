@@ -1,3 +1,3 @@
 """DB Masker: discover and mask sensitive data in relational databases."""
 
-__version__ = "1.4.0"
+__version__ = "2.0.0"

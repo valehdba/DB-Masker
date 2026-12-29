@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from dbmasker.db.base import Adapter
+from dbmasker.engine.release import STRICT
 from dbmasker.engine.state import _canonical
 from dbmasker.masking import documents
 from dbmasker.masking.methods import Masker
@@ -16,7 +17,7 @@ from dbmasker.models import ForeignKeyRef, Table
 SAMPLE_SIZE = 1000
 _CHUNK = 1000
 #: Methods that replace every value, so an original showing up afterwards is a finding.
-_STRICT = {"hash", "email", "format_preserving", "phone", "credit_card", "iban", "tckn", "redact", "document"}
+_STRICT = {"hash", "email", "format_preserving", "phone", "msisdn", "check_id", "credit_card", "iban", "tckn", "redact", "document"}
 #: Output that cannot be mistaken for another row's original.
 _DISJOINT = {"hash", "email", "redact"}
 #: Shorter values come from a space so small that a coincidental match means nothing.
@@ -85,31 +86,6 @@ def sample_digests(
     return found
 
 
-def predict_collisions(
-    reader: Adapter, lookup: Adapter, table: Table, column: str, masker: Masker,
-    stop: Callable[[], None],
-) -> int:
-    """How many new values of a unique column already belong to another row.
-
-    Rows are updated in place, so such a value can violate the unique constraint half way.
-    """
-    found = 0
-    for values in reader.stream_column(table, column, _CHUNK):
-        stop()
-        changed = []
-        for old in values:
-            if old not in (None, ""):
-                new = masker(old)
-                if new != old:
-                    changed.append(new)
-        found += len(lookup.values_present(table, column, changed))
-        lookup.rollback()
-        if found:
-            break
-    reader.rollback()
-    return found
-
-
 def verify_column(
     adapter: Adapter, table: Table, column: str, method: str, samples: dict, secret: bytes,
     stop: Callable[[], None], split: Parts = whole,
@@ -123,7 +99,7 @@ def verify_column(
     long, short = set(samples.get("long", ())), set(samples.get("short", ()))
     total = len(long) + len(short)
     if not total:
-        return Check(name, column, "original values", "info", "no original values were sampled")
+        return Check(name, column, "sampled originals", "info", "no original values were sampled")
     key = samples.get("key", [])
     hits_long, hits_short = set(), set()
     for rows in adapter.stream_columns(table, [*key, column], _CHUNK):
@@ -141,14 +117,14 @@ def verify_column(
     what = "sampled rows" if key else "sampled originals"
     if not hits:
         ok = f"none of {total} {what} still hold the original" if key else f"none of {total} {what} remain"
-        return Check(name, column, "original values", "pass", ok)
+        return Check(name, column, "sampled originals", "pass", ok)
     detail = (f"{hits} of {total} sampled rows still hold the original value" if key
               else f"{hits} of {total} sampled originals are present in the column")
     # without a key, another row's new value may legitimately equal an old one
     coincidence = not key and method not in _DISJOINT and len(hits_long) <= max(2, total // 100)
     if method in _STRICT and hits_long and not coincidence:
-        return Check(name, column, "original values", "fail", detail)
-    return Check(name, column, "original values", "info",
+        return Check(name, column, "sampled originals", "fail", detail)
+    return Check(name, column, "sampled originals", "info",
                  f"{detail} (can be expected with '{method}': review)")
 
 
@@ -159,3 +135,41 @@ def verify_reference(adapter: Adapter, fk: ForeignKeyRef) -> Check:
                  "fail" if orphans else "pass",
                  f"{orphans} rows have no parent in {fk.ref_schema}.{fk.ref_table}" if orphans
                  else f"every value exists in {fk.ref_schema}.{fk.ref_table}")
+
+
+def verify_expected(
+    adapter: Adapter, table: Table, expected: dict | None, columns: list[str], is_document: list[bool],
+    secret: bytes, stop: Callable[[], None],
+) -> list[Check]:
+    """Read every row again and compare with what was computed before the first write."""
+    from dbmasker.engine.evidence import ColumnSums
+
+    name = table.full_name
+    if expected is None or set(expected["columns"]) != set(columns):
+        return [Check(name, c, STRICT, "fail", "the evidence recorded before masking is missing or damaged; it is "
+                                               "never rebuilt from masked data") for c in columns]
+    key = expected["key"]
+    found = ColumnSums(secret, name, columns, is_document)
+    for rows in adapter.stream_columns(table, [*key, *columns], _CHUNK):
+        stop()
+        for row in rows:
+            found.add(row[:len(key)], row[len(key):])
+    adapter.rollback()
+    checks = []
+    if found.rows != expected["rows"]:
+        checks.append(Check(name, "-", "row count", "fail",
+                            f"{expected['rows']} rows before, {found.rows} after: the copy was not idle"))
+    else:
+        checks.append(Check(name, "-", "row count", "pass", f"{found.rows} rows before and after"))
+    for index, column in enumerate(columns):
+        want = expected["columns"][column]
+        wrong = sum(format(x, "x") != y for x, y in zip(found.sums[index], want["sums"], strict=True))
+        if wrong:
+            detail = f"at least {wrong} rows are not as expected"
+            if found.nulls[index] != want["nulls"]:
+                detail += f"; {found.nulls[index]} NULLs instead of {want['nulls']}"
+            checks.append(Check(name, column, STRICT, "fail", detail))
+        else:
+            how = "row by row" if key else "as a set, the table has no stable key"
+            checks.append(Check(name, column, STRICT, "pass", f"all {found.rows} rows compared {how}"))
+    return checks

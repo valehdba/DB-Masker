@@ -4,11 +4,11 @@ import json
 from xml.dom import minidom
 
 import pytest
+from support import ApprovedRunner
 from test_integration import ENGINES, Boom, Db, options
 
 from dbmasker.detect.scanner import scan
 from dbmasker.engine import runner as runner_module
-from dbmasker.engine.runner import JobRunner
 from dbmasker.engine.state import JobState
 from dbmasker.masking import documents
 from dbmasker.masking.methods import Masker, MaskingError, suggest_rule
@@ -180,12 +180,12 @@ def test_scan_and_mask_documents(db):
         assert {"/customer/email", "/customer/phone", "/customer/first_name"} <= paths
     if "x" in rules:
         assert {"/customer/email", "/customer/@phone"} <= paths
-    preview = JobRunner(db.config, plan, options(dry_run=True)).run()
+    preview = ApprovedRunner(db.config, plan, options(dry_run=True)).run()
     assert preview.ok, [t.error for t in preview.tables]
-    result = JobRunner(db.config, plan, options()).run()
+    result = ApprovedRunner(db.config, plan, options()).run()
     assert result.ok, ([t.error for t in result.tables], result.checks)
     assert_documents_masked(db, "dbm_t_docs")
-    originals = [c for c in result.checks if c.name == "original values"]
+    originals = [c for c in result.checks if c.name == "sampled originals"]
     assert len(originals) == len(rules) and all(c.status == "pass" for c in originals), originals
 
 
@@ -214,7 +214,7 @@ def test_reformatted_documents_are_not_masked_twice(db, monkeypatch, local_journ
                 raise Boom("crash")
 
             patch.setattr(runner_module.JobRunner, "_commit", commit)
-        first = JobRunner(db.config, plan, options(batch_size=100, workers=1)).run()
+        first = ApprovedRunner(db.config, plan, options(batch_size=100, workers=1)).run()
     assert not first.ok
     job = JobState.load(first.job_id)
     assert "corp.az" not in job.path.read_text()
@@ -226,7 +226,7 @@ def test_reformatted_documents_are_not_masked_twice(db, monkeypatch, local_journ
         real_update(self, table, keys, columns, rows)
 
     monkeypatch.setattr(type(db.adapter), "update_batch", counting)
-    second = JobRunner(db.config, plan, options(batch_size=100), resume=job).run()
+    second = ApprovedRunner(db.config, plan, options(batch_size=100), resume=job).run()
     assert second.ok, ([t.error for t in second.tables], second.checks)
     assert sizes and min(sizes) == 100  # the committed first batch is not written again
     assert_documents_masked(db, "dbm_t_docs")
@@ -234,6 +234,6 @@ def test_reformatted_documents_are_not_masked_twice(db, monkeypatch, local_journ
 
 def test_documents_in_a_table_without_a_key(db):
     build(db, "dbm_t_docs", keyed=False)
-    result = JobRunner(db.config, suggested(db, "dbm_t_docs"), options()).run()
+    result = ApprovedRunner(db.config, suggested(db, "dbm_t_docs"), options()).run()
     assert result.ok, ([t.error for t in result.tables], result.checks)
     assert_documents_masked(db, "dbm_t_docs")

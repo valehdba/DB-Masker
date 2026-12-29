@@ -27,6 +27,8 @@ def data_dir() -> Path:
 def sub_dir(name: str) -> Path:
     path = data_dir() / name
     path.mkdir(parents=True, exist_ok=True)
+    if os.name == "posix" and name in ("jobs", "logs"):
+        path.chmod(0o700)
     return path
 
 

@@ -1,114 +1,70 @@
-"""Shared state, background worker and small widget helpers."""
+"""Helpers shared by pages and dialogs."""
 
 from __future__ import annotations
 
-import logging
-import threading
-from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QHBoxLayout,
     QHeaderView,
-    QLabel,
     QMessageBox,
-    QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from dbmasker.models import ConnectionConfig, MaskPlan, ServerInfo, Table
+from dbmasker.errors import SafeError, safe_error
+from dbmasker.gui.components.basics import button, label
+from dbmasker.gui.design.tokens import SPACE
+from dbmasker.gui.services.session import AppState
+from dbmasker.gui.services.tasks import Worker
 
-log = logging.getLogger("dbmasker.gui")
+__all__ = ["AppState", "Page", "Worker", "ask", "button", "make_table", "page_layout", "set_row", "show_error",
+           "show_exception"]
 
 
-class AppState(QObject):
-    connection_changed = Signal()
-    plan_changed = Signal()
-    tables_changed = Signal()
-    busy_changed = Signal(bool)
+class Page(QWidget):
+    """Title, one line of help, actions on the right, content below."""
 
-    def __init__(self) -> None:
+    def __init__(self, state: AppState, title: str, hint: str = "") -> None:
         super().__init__()
-        self.config: ConnectionConfig | None = None
-        self.info: ServerInfo | None = None
-        self.plan = MaskPlan()
-        self.tables: dict[tuple[str, str], Table] = {}
-        self._workers: list[Worker] = []
+        self.setObjectName("page")
+        self.state = state
+        self.layout_ = QVBoxLayout(self)
+        self.layout_.setContentsMargins(SPACE * 2, SPACE + 4, SPACE * 2, SPACE + 4)
+        self.layout_.setSpacing(SPACE + 2)
+        head = QHBoxLayout()
+        texts = QVBoxLayout()
+        texts.setSpacing(1)
+        texts.addWidget(label(title, "title"))
+        if hint:
+            texts.addWidget(label(hint, "hint", wrap=True))
+        head.addLayout(texts, 1)
+        self.actions = QHBoxLayout()
+        self.actions.setSpacing(SPACE)
+        head.addLayout(self.actions)
+        self.layout_.addLayout(head)
 
-    @property
-    def busy(self) -> bool:
-        return any(w.isRunning() for w in self._workers)
+    def shown(self) -> None:
+        """Called whenever the page comes to the front."""
 
-    def set_connection(self, config: ConnectionConfig, info: ServerInfo) -> None:
-        changed_server = self.config is not None and self.config.label() != config.label()
-        self.config, self.info = config, info
-        if changed_server:
-            self.tables, self.plan = {}, MaskPlan()
-            self.tables_changed.emit()
-            self.plan_changed.emit()
-        self.connection_changed.emit()
+    def search(self) -> None:
+        """Ctrl+F."""
 
-    def start(self, worker: Worker) -> None:
-        self._workers = [w for w in self._workers if w.isRunning()]
-        self._workers.append(worker)
-        worker.finished.connect(lambda: self.busy_changed.emit(self.busy))
-        self.busy_changed.emit(True)
-        worker.start()
-
-    def shutdown(self) -> None:
-        for worker in self._workers:
-            worker.cancel.set()
-        for worker in self._workers:
-            worker.wait()
-
-
-class Worker(QThread):
-    """Runs ``fn(worker)`` off the UI thread; errors become a signal, never a crash."""
-
-    succeeded = Signal(object)
-    failed = Signal(str)
-    progress = Signal(object)
-
-    def __init__(self, fn: Callable[[Worker], Any], parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self.fn = fn
-        self.cancel = threading.Event()
-
-    def run(self) -> None:
-        try:
-            result = self.fn(self)
-        except BaseException as exc:
-            log.error("background task failed: %s", type(exc).__name__, exc_info=True)
-            self.failed.emit(str(exc) or type(exc).__name__)
-        else:
-            self.succeeded.emit(result)
-
-
-def button(text: str, slot: Callable, style: str = "", tip: str = "") -> QPushButton:
-    widget = QPushButton(text)
-    widget.clicked.connect(lambda _=False: slot())
-    if style:
-        widget.setObjectName(style)
-    if tip:
-        widget.setToolTip(tip)
-    return widget
+    def export(self) -> None:
+        """Ctrl+E."""
 
 
 def page_layout(page: QWidget, title: str, hint: str) -> QVBoxLayout:
+    page.setObjectName("page")
     layout = QVBoxLayout(page)
-    layout.setContentsMargins(20, 16, 20, 16)
-    layout.setSpacing(10)
-    heading = QLabel(title)
-    heading.setObjectName("title")
-    description = QLabel(hint)
-    description.setObjectName("hint")
-    description.setWordWrap(True)
-    layout.addWidget(heading)
-    layout.addWidget(description)
+    layout.setContentsMargins(SPACE * 2, SPACE + 4, SPACE * 2, SPACE + 4)
+    layout.setSpacing(SPACE + 2)
+    layout.addWidget(label(title, "title"))
+    layout.addWidget(label(hint, "hint", wrap=True))
     return layout
 
 
@@ -116,14 +72,14 @@ def make_table(headers: list[str], stretch: int = -1) -> QTableWidget:
     table = QTableWidget(0, len(headers))
     table.setHorizontalHeaderLabels(headers)
     table.setAlternatingRowColors(True)
-    table.setSelectionBehavior(QAbstractItemView.SelectRows)
-    table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+    table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
     table.verticalHeader().setVisible(False)
     header = table.horizontalHeader()
-    header.setSectionResizeMode(QHeaderView.Interactive)
+    header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
     header.setStretchLastSection(stretch < 0)
     if stretch >= 0:
-        header.setSectionResizeMode(stretch, QHeaderView.Stretch)
+        header.setSectionResizeMode(stretch, QHeaderView.ResizeMode.Stretch)
     return table
 
 
@@ -131,11 +87,21 @@ def set_row(table: QTableWidget, row: int, values: list[Any]) -> None:
     for column, value in enumerate(values):
         item = QTableWidgetItem(str(value))
         item.setToolTip(str(value))
-        item.setTextAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         table.setItem(row, column, item)
 
 
-def show_error(parent: QWidget, title: str, message: str) -> None:
-    box = QMessageBox(QMessageBox.Warning, title, message, QMessageBox.Ok, parent)
-    box.setTextFormat(Qt.PlainText)  # server messages must not be interpreted as markup
+def show_error(parent: QWidget | None, title: str, message: str) -> None:
+    box = QMessageBox(QMessageBox.Icon.Warning, title, message, QMessageBox.StandardButton.Ok, parent)
+    box.setTextFormat(Qt.TextFormat.PlainText)  # server messages must not be interpreted as markup
     box.exec()
+
+
+def show_exception(parent: QWidget | None, title: str, exc: BaseException) -> None:
+    show_error(parent, title, str(exc) if isinstance(exc, SafeError) else safe_error(exc))
+
+
+def ask(parent: QWidget | None, title: str, question: str) -> bool:
+    box = QMessageBox(QMessageBox.Icon.Question, title, question,
+                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, parent)
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    return box.exec() == QMessageBox.StandardButton.Yes

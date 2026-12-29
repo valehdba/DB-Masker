@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from dbmasker.db.base import TEMP_KEY_COLUMN, Adapter
+from dbmasker.engine.split import table_of
+from dbmasker.errors import safe_error
 from dbmasker.masking.methods import METHODS, Masker, MaskingError
 from dbmasker.models import JobOptions, MaskPlan, Table, TablePlan
 
@@ -14,6 +16,8 @@ class Issue:
     level: str  # error | warning
     table: str
     message: str
+    kind: str = ""  # target | safety | plan | coverage: decides the exit code
+    group: str = ""  # where the validation page lists it, see validation.py
 
     def __str__(self) -> str:
         return f"[{self.level.upper()}] {self.table}: {self.message}"
@@ -59,11 +63,11 @@ def _check_table(
 ) -> Strategy | None:
     name = plan.full_name
 
-    def error(message: str) -> None:
-        issues.append(Issue("error", name, message))
+    def error(message: str, group: str = "type") -> None:
+        issues.append(Issue("error", name, message, group=group))
 
-    def warn(message: str) -> None:
-        issues.append(Issue("warning", name, message))
+    def warn(message: str, group: str = "type") -> None:
+        issues.append(Issue("warning", name, message, group=group))
 
     masked = {r.column for r in plan.rules}
     fk_columns = {c for fk in table.foreign_keys for c in fk.columns}
@@ -82,23 +86,23 @@ def _check_table(
             error(f"{rule.column}: '{method.label}' does not apply to type {column.data_type}")
             continue
         if rule.method == "nullify" and not column.nullable:
-            error(f"{rule.column}: column is NOT NULL, choose another method")
+            error(f"{rule.column}: column is NOT NULL, choose another method", "not_null")
         try:
             masker = Masker(rule, column, b"preflight")
             if rule.method == "fixed":
                 masker("x")
         except (MaskingError, ValueError, OSError) as exc:
-            error(f"{rule.column}: {exc}")
+            error(f"{rule.column}: {safe_error(exc)}", "length")
         if column.max_length is not None and column.max_length < 8 and method.unique_safe is False:
             if rule.method in ("first_name", "last_name", "full_name", "city", "address", "company"):
-                warn(f"{rule.column}: only {column.max_length} characters, values will be truncated")
+                warn(f"{rule.column}: only {column.max_length} characters, values will be truncated", "length")
         handled = (table.schema, table.name, rule.column) in linked
         if rule.column in table.referenced_columns and not handled:
             error(f"{rule.column}: referenced by a foreign key, updating it would break the constraint "
-                  "(turn on foreign key masking, or mask a different column)")
+                  "(turn on foreign key masking, or mask a different column)", "foreign_key")
         if rule.column in fk_columns and not handled:
             error(f"{rule.column}: is a foreign key column, masking it would break the reference "
-                  "(turn on foreign key masking)")
+                  "(turn on foreign key masking)", "foreign_key")
         for key in table.unique_keys:
             if rule.column not in key.columns:
                 continue
@@ -107,27 +111,27 @@ def _check_table(
                 risky = adapter.engine == "mssql"
             if risky and len(key.columns) == 1:
                 error(f"{rule.column}: unique index {key.name} would be violated by '{method.label}', "
-                      "use Format preserving, Keyed hash or Fake email")
-            elif risky:
-                warn(f"{rule.column}: part of unique index {key.name}, duplicates are possible")
-            elif len(key.columns) == 1 and rule.method != "nullify":
-                warn(f"{rule.column}: unique column, a collision check runs before anything is written")
-            elif len(key.columns) > 1 and rule.method in ("format_preserving", "phone", "tckn"):
-                warn(f"{rule.column}: part of multi-column unique index {key.name}, which the collision "
-                     "check does not cover: Keyed hash is safer")
+                      "use Format preserving, Keyed hash or Fake email", "unique")
+            elif len(key.columns) > 1 or rule.method != "nullify":
+                warn(f"{rule.column}: part of unique index {key.name}, a collision check runs before anything "
+                     "is written", "unique")
+    for index in table.special_indexes:
+        if not index.columns or masked & set(index.columns):
+            error(f"unique index {index.name} ({index.reason}) cannot be evaluated before masking: drop it on the "
+                  "copy, or leave its columns out", "unique")
     if table.triggers:
-        warn(f"UPDATE triggers will fire and may copy original values: {', '.join(table.triggers)}")
+        warn(f"UPDATE triggers will fire and may copy original values: {', '.join(table.triggers)}", "triggers")
     if table.temporal:
-        warn("system-versioned table: history keeps the original values (turn versioning off first)")
+        warn("system-versioned table: history keeps the original values (turn versioning off first)", "temporal")
 
     strategy = choose_strategy(adapter, table, masked, options.allow_temp_key)
     if strategy is None:
-        error("no usable unique key. Add a primary key or allow a temporary key column")
+        error("no usable unique key. Add a primary key or allow a temporary key column", "primary_key")
     elif strategy.mode == "rowid" and table.row_estimate > 5_000_000:
         warn(f"about {table.row_estimate:,} rows in a single transaction: size undo/WAL space accordingly "
-             "or add a primary key for batched, resumable masking")
+             "or add a primary key for batched, resumable masking", "primary_key")
     elif strategy.mode == "tempkey":
-        warn("a temporary column will be added: this rewrites the table and needs ALTER privilege")
+        warn("a temporary column will be added: this rewrites the table and needs ALTER privilege", "primary_key")
     return strategy
 
 
@@ -143,15 +147,18 @@ def preflight(
     try:
         pending = adapter.pending_checkpoints()
     except Exception as exc:
-        reason = str(exc).strip().splitlines()[0]
-        issues.append(Issue("warning", "-", f"checkpoint table is not readable by this user: {reason}"))
+        issues.append(Issue("warning", "-", f"checkpoint table is not readable by this user: {safe_error(exc)}",
+                            group="checkpoint"))
         adapter.rollback()
         pending = []
     planned = {t.full_name for t in plan.tables}
-    for other_job, table_name, state in pending:
-        if other_job != job_id and table_name in planned and '"done": false' in state:
+    unfinished = sorted({(table_of(name), other) for other, name, state in pending
+                         if other != job_id and '"done": false' in state})
+    for table_name, other_job in unfinished:
+        if table_name in planned:
             issues.append(Issue("error", table_name,
-                                f"unfinished job {other_job} exists: resume it or discard it first"))
+                                f"unfinished job {other_job} exists: resume it or discard it first",
+                                group="recovery"))
     for table_plan in plan.tables:
         table = by_name.get((table_plan.schema, table_plan.table))
         if table is None:

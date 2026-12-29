@@ -1,5 +1,6 @@
 """Wait until every database configured through DBMASKER_TEST_* accepts connections."""
 
+import os
 import sys
 import time
 
@@ -16,13 +17,27 @@ def ensure_mssql_database() -> None:
         adapter.execute(f"IF DB_ID('{name}') IS NULL CREATE DATABASE [{name}]")
 
 
+def grant_oracle_catalog() -> None:
+    """The identity checks read V$DATABASE and other catalog views."""
+    config = make_config("oracle")
+    owner, config.user, config.sysdba = config.user, "sys", True
+    with create_adapter(config) as adapter:
+        adapter.execute(f"GRANT SELECT_CATALOG_ROLE TO {owner}")
+
+
 def main() -> int:
     deadline = time.monotonic() + 600
-    for engine in ENGINES:
+    configured = [e for e in ENGINES if os.environ.get(f"DBMASKER_TEST_{e.upper()}")]
+    if not configured:
+        print("no DBMASKER_TEST_* variable is set", file=sys.stderr)
+        return 1
+    for engine in configured:
         while True:
             try:
                 if engine == "mssql":
                     ensure_mssql_database()
+                if engine == "oracle":
+                    grant_oracle_catalog()
                 with create_adapter(make_config(engine)) as adapter:
                     print(adapter.server_info().version, flush=True)
                 break

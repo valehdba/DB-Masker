@@ -13,7 +13,12 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from dbmasker import secretstore
 from dbmasker.appdirs import sub_dir, write_json_atomic
+from dbmasker.errors import PolicyError
 
 
 def encode_value(value: Any) -> list:
@@ -71,6 +76,10 @@ def row_digest(values: tuple) -> str:
     return hashlib.sha256("\x1f".join(_canonical(v) for v in values).encode("utf-8", "replace")).hexdigest()
 
 
+#: Parts of a table entry that hold values of key columns.
+_PRIVATE = ("checkpoint", "ranges")
+
+
 @dataclass
 class JobState:
     job_id: str
@@ -87,6 +96,13 @@ class JobState:
     constraints: list[dict] = field(default_factory=list)
     shapes: list[list] = field(default_factory=list)
     samples: dict[str, dict] = field(default_factory=dict)  # table -> column -> keyed digests
+    secret_ref: str = ""  # "store": the key is in the credential store of this computer
+    #: False until every check has passed and the first write may follow. Older jobs have no such mark.
+    prepared: bool = True
+    target: dict = field(default_factory=dict)  # alias and identity of the approved database
+    schema: dict[str, str] = field(default_factory=dict)  # planned table -> fingerprint of its columns
+    profile: dict = field(default_factory=dict)  # reference to the shared mapping profile
+    release: dict = field(default_factory=dict)
 
     @staticmethod
     def new_id() -> str:
@@ -101,8 +117,55 @@ class JobState:
         """Plain SQL to put suspended constraints back by hand, if it ever comes to that."""
         return sub_dir("jobs") / f"{self.job_id}.restore.sql"
 
+    @property
+    def evidence_path(self) -> Path:
+        return sub_dir("jobs") / f"{self.job_id}.evidence"
+
+    # -- protection ----------------------------------------------------------------
+    def keep_secret(self, secret: bytes) -> None:
+        secretstore.put(f"job-{self.job_id}", secret.hex())
+        self.secret_ref = "store"
+
+    def read_secret(self) -> bytes | None:
+        """The recovery key, wherever this version or an older one has put it."""
+        raw = secretstore.get(f"job-{self.job_id}") if self.secret_ref == "store" else self.secret
+        return bytes.fromhex(raw) if raw else None
+
+    def migrate_secret(self) -> None:
+        """Move a plain-text key of an older version away, once the new place is proven to work."""
+        if self.secret and secretstore.available():
+            secret = self.secret
+            self.keep_secret(bytes.fromhex(secret))  # reads it back before it returns
+            self.secret = ""
+            self.save()
+
+    def unlock(self, secret: bytes) -> None:
+        """Key values of rows in this file are encrypted from now on, and readable in memory."""
+        box = AESGCM(hashlib.sha256(b"dbmasker job file\x00" + secret).digest())
+        for entry in self.tables.values():
+            for name in _PRIVATE:
+                value = entry.get(name)
+                if isinstance(value, dict) and set(value) == {"sealed"}:
+                    raw = base64.b64decode(value["sealed"])
+                    try:
+                        entry[name] = json.loads(box.decrypt(raw[:12], raw[12:], self.job_id.encode()))
+                    except InvalidTag:
+                        raise PolicyError("the progress in this job file cannot be decrypted") from None
+        self.__dict__["_box"] = box
+
+    def to_dict(self) -> dict:
+        data, box = asdict(self), self.__dict__.get("_box")
+        if box is not None:
+            for entry in data["tables"].values():
+                for name in _PRIVATE:
+                    if entry.get(name):
+                        nonce = secrets.token_bytes(12)
+                        sealed = box.encrypt(nonce, json.dumps(entry[name]).encode(), self.job_id.encode())
+                        entry[name] = {"sealed": base64.b64encode(nonce + sealed).decode()}
+        return data
+
     def save(self) -> None:
-        write_json_atomic(self.path, asdict(self))
+        write_json_atomic(self.path, self.to_dict())
 
     @classmethod
     def load(cls, job_id: str) -> JobState:
@@ -122,4 +185,12 @@ class JobState:
         return jobs
 
     def delete(self) -> None:
+        self.forget()
         self.path.unlink(missing_ok=True)
+
+    def forget(self) -> None:
+        """Remove the key and the evidence: neither is needed any more."""
+        if self.secret_ref == "store":
+            secretstore.delete(f"job-{self.job_id}")
+        self.secret = self.secret_ref = ""
+        self.evidence_path.unlink(missing_ok=True)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ssl
 from collections.abc import Iterator, Sequence
 from typing import Any
 
@@ -9,7 +10,9 @@ import oracledb
 
 from dbmasker.db import oracle_client
 from dbmasker.db.base import PH, Adapter, build_tables
-from dbmasker.models import Column, ForeignKeyRef, ServerInfo, Table
+from dbmasker.db.checks import NOT_APPLICABLE, PASS, UNKNOWN, Capability, Identity
+from dbmasker.errors import InputError, SafeError
+from dbmasker.models import Column, ForeignKeyRef, ServerInfo, SpecialIndex, Table
 
 oracledb.defaults.fetch_lobs = False
 oracledb.defaults.fetch_decimals = True
@@ -39,14 +42,15 @@ class OracleAdapter(Adapter):
         except oracledb.Error as exc:
             code = getattr(exc.args[0] if exc.args else None, "full_code", "")
             if code == "ORA-03134":
-                raise ValueError(f"{oracle_client.HELP}\n\nThe loaded Oracle Client is too new "
+                raise SafeError(f"{oracle_client.HELP}\n\nThe loaded Oracle Client is too new "
                                  "for this server.") from exc
             # the driver reports "server too old" wrapped in a general connection error
             if "DPY-3010" not in str(exc) or not oracledb.is_thin_mode():
                 raise
             oracle_client.enable()  # the server is too old for the built-in driver
             self._connect()
-        self.version = int(str(self.conn.version).split(".")[0])
+        self.release = tuple(int(n) for n in str(self.conn.version).split(".") if n.isdigit())
+        self.version = self.release[0]
         self.conn.module = "dbmasker"
         # ORDER BY and ">" must use the same rules, or keyset paging over text keys skips rows.
         self.execute("ALTER SESSION SET NLS_SORT = BINARY NLS_COMP = BINARY")
@@ -57,13 +61,25 @@ class OracleAdapter(Adapter):
         if not dsn:
             protocol = "tcps://" if c.tls in ("require", "verify") else ""
             dsn = f"{protocol}{c.host}:{c.port}/{c.database}"
+            if c.sid and not c.database:
+                dsn = oracledb.makedsn(c.host, c.port, sid=c.sid)
         kwargs: dict[str, Any] = {"user": c.user, "password": c.password, "dsn": dsn}
         if c.sysdba:
             kwargs["mode"] = oracledb.AUTH_MODE_SYSDBA
         if oracledb.is_thin_mode():
             kwargs["tcp_connect_timeout"] = c.connect_timeout
+            if c.wallet_dir:
+                kwargs.update(config_dir=c.wallet_dir, wallet_location=c.wallet_dir)
             if c.tls == "require":
                 kwargs["ssl_server_dn_match"] = False
+        if c.tls == "verify":
+            if c.dsn and "tcps" not in c.dsn.lower():
+                raise SafeError("certificate verification was requested, but this DSN does not use TCPS")
+            if not oracledb.is_thin_mode():
+                raise SafeError("with Oracle Client, certificates are verified by its own wallet and "
+                                "sqlnet.ora: this application cannot enforce it, so the connection is refused")
+            kwargs["ssl_context"] = ssl.create_default_context(cafile=c.ca_file or None)
+            kwargs["ssl_server_dn_match"] = True
         self.conn = oracledb.connect(**kwargs)
 
     def set_lock_timeout(self, seconds: int) -> None:
@@ -104,7 +120,7 @@ class OracleAdapter(Adapter):
 
     def quote(self, identifier: str) -> str:
         if '"' in identifier or "\x00" in identifier:
-            raise ValueError(f"Unsupported identifier: {identifier!r}")
+            raise InputError(f"Unsupported identifier: {identifier!r}")
         return f'"{identifier}"'
 
     def fold(self, identifier: str) -> str:
@@ -129,6 +145,205 @@ class OracleAdapter(Adapter):
             version=f"Oracle {self.conn.version}", user=user, database=database, is_superuser=is_super,
             privilege_label=label, can_create_table="CREATE TABLE" in privileges or sysdba, notes=notes,
         )
+
+    def _context(self, name: str) -> str:
+        return str(self.query(f"SELECT SYS_CONTEXT('USERENV', '{name}') FROM dual")[0][0] or "")
+
+    _facts = (("character set", "SELECT value FROM nls_database_parameters WHERE parameter = 'NLS_CHARACTERSET'"),
+              ("open mode", "SELECT open_mode FROM v$database"),
+              ("database role", "SELECT database_role FROM v$database"),
+              ("rac", "SELECT value FROM v$parameter WHERE name = 'cluster_database'"),
+              ("edition", "SELECT banner FROM v$version WHERE banner LIKE 'Oracle%'"))
+
+    def server_facts(self) -> dict[str, str]:
+        mode = "thin" if oracledb.is_thin_mode() else "thick"
+        client = "not used" if mode == "thin" else ".".join(map(str, oracledb.clientversion()))
+        return {"driver mode": mode, "client version": client, **super().server_facts()}
+
+    def compatibility(self) -> tuple[bool, str]:
+        text = f"python-oracledb {oracledb.__version__}, server {self.conn.version}"
+        if oracledb.is_thin_mode():
+            return False, f"{text}, thin mode (12.1 and later)"
+        client = ".".join(map(str, oracledb.clientversion()))
+        need = "Instant Client 11.2" if self.version < 11 else "Instant Client 11.2 to 19"
+        return self.version < 11, f"{text}, Oracle Client {client}. Oracle {self.version} needs {need}" + (
+            ": this version has not been tested here" if self.version < 11 else "")
+
+    def update_rights(self, tables: Sequence[Table]) -> tuple[int | None, int]:
+        if self.config.sysdba or self._has_privilege("UPDATE ANY TABLE"):
+            return len(tables), 0
+        user = self.default_schema()
+        granted = {(r[0], r[1]) for r in self.query(
+            "SELECT table_schema, table_name FROM all_tab_privs WHERE privilege = 'UPDATE'")}
+        can = sum(t.schema == user or (t.schema, t.name) in granted for t in tables)
+        return can, len(tables) - can
+
+    def table_facts(self, schemas: Sequence[str] | None = None) -> dict:
+        # blocks are from the last statistics: dba_segments needs more rights than most accounts have
+        return {(s, t): (int(blocks) * 8192 if blocks else None, str(seen)[:16] if seen else "")
+                for s, t, blocks, seen in self.query(
+                    "SELECT owner, table_name, blocks, last_analyzed FROM all_tables")}
+
+    def views(self, schemas: Sequence[str] | None = None) -> list[tuple[str, str, str]]:
+        where, params = self._owner_scope("owner", schemas)
+        rows = self.query(f"SELECT owner, view_name, 'view' FROM all_views WHERE {where} ORDER BY 1, 2", params)
+        rows += self.query(f"SELECT owner, mview_name, 'materialized view' FROM all_mviews WHERE {where} ORDER BY 1, 2",
+                           params)
+        return rows
+
+    def _index_rows(self, table: Table) -> list[tuple]:
+        return self.query(
+            "SELECT i.index_name, CASE i.uniqueness WHEN 'UNIQUE' THEN 1 ELSE 0 END, c.column_name "
+            "FROM all_indexes i JOIN all_ind_columns c ON c.index_owner = i.owner AND c.index_name = i.index_name "
+            f"WHERE i.table_owner = {PH} AND i.table_name = {PH} ORDER BY i.index_name, c.column_position",
+            (table.schema, table.name))
+
+    def identity(self) -> Identity:
+        unknown: list[str] = []
+        fields: dict[str, str] = {}
+        role, writable = "unknown", None
+        unique = "db_unique_name" if self.version >= 10 else "name"
+        try:
+            dbid, name, mode, db_role, unique_name = self.query(
+                f"SELECT dbid, name, open_mode, database_role, {unique} FROM v$database")[0]
+            fields = {"dbid": str(int(dbid)), "name": str(name), "unique_name": str(unique_name)}
+            role = "primary" if db_role == "PRIMARY" else "replica"
+            writable = mode == "READ WRITE"
+        except oracledb.Error:
+            unknown.append("V$DATABASE")
+        if self.version >= 12 and self._context("CDB_NAME"):
+            container = self._context("CON_NAME")
+            fields["container"] = container
+            if container == "CDB$ROOT":
+                unknown.append("a pluggable database (connected to CDB$ROOT)")
+            else:
+                try:
+                    pdb = self.query("SELECT dbid, open_mode FROM v$pdbs WHERE con_id = "
+                                     "TO_NUMBER(SYS_CONTEXT('USERENV', 'CON_ID'))")[0]
+                    fields["container_dbid"] = str(int(pdb[0]))
+                    writable = bool(writable) and pdb[1] == "READ WRITE"
+                except (oracledb.Error, IndexError):
+                    unknown.append("V$PDBS")
+        if self.version >= 10:
+            node = {"host": self._context("SERVER_HOST"), "instance": self._context("INSTANCE_NAME")}
+        else:
+            try:
+                row = self.query("SELECT host_name, instance_name FROM v$instance")[0]
+                node = {"host": str(row[0]), "instance": str(row[1])}
+            except oracledb.Error:
+                node = {}
+                unknown.append("V$INSTANCE")
+        return Identity(self.engine, fields, node, role, writable, unknown, str(self.conn.version))
+
+    def visibility_checks(self) -> list:
+        return [self._check_row_visibility, self._check_redaction]
+
+    def write_checks(self) -> list:
+        return [self._check_triggers, self._check_partition_key, self._check_materialized_views,
+                self._check_flashback_archive]
+
+    def database_checks(self) -> list:
+        return [self._check_outbound, self._check_external_replication]
+
+    def _readable(self, *views: str) -> str | None:
+        """The first of these dictionary views this account can read."""
+        for view in views:
+            try:
+                self.query(f"SELECT 1 FROM {view} WHERE 1 = 0")
+                return view
+            except oracledb.Error:
+                continue
+        return None
+
+    def _has_privilege(self, name: str) -> bool:
+        return bool(self.query(f"SELECT COUNT(*) FROM session_privs WHERE privilege = {PH}", (name,))[0][0])
+
+    def _hidden(self, check: str, view: str) -> Capability:
+        return Capability(check, UNKNOWN, f"{view} is not readable by this account (SELECT_CATALOG_ROLE)",
+                          acknowledgeable=check not in self.mandatory_checks)
+
+    def _check_row_visibility(self, table: Table) -> Capability:
+        # policies are listed for every table this account can reach
+        rows = self.query(f"SELECT policy_name FROM all_policies WHERE object_owner = {PH} AND object_name = {PH} "
+                          "AND enable = 'YES' AND (sel = 'YES' OR upd = 'YES')", (table.schema, table.name))
+        if rows and (self.config.sysdba or self._has_privilege("EXEMPT ACCESS POLICY")):
+            return Capability("row_visibility", PASS, "VPD policies exist, but this account is exempt")
+        return self._found("row_visibility", [r[0] for r in rows],
+                           "VPD policies may hide rows or columns (disable them on the copy, or use an account "
+                           "with EXEMPT ACCESS POLICY)", "no VPD policy")
+
+    def _check_redaction(self, table: Table) -> Capability:
+        if self.release < (11, 2, 0, 4):  # neither the feature nor its views exist
+            return Capability("redaction", NOT_APPLICABLE, "no data redaction before Oracle 11.2.0.4")
+        if self.config.sysdba or self._has_privilege("EXEMPT REDACTION POLICY"):
+            return Capability("redaction", PASS, "this account always reads real values")
+        if not self._readable("redaction_policies"):
+            return self._hidden("redaction", "REDACTION_POLICIES")
+        rows = self.query(f"SELECT policy_name FROM redaction_policies WHERE object_owner = {PH} "
+                          f"AND object_name = {PH} AND TRIM(enable) = 'YES'", (table.schema, table.name))
+        result = self._found("redaction", [r[0] for r in rows],
+                             "data redaction hides real values from this account", "no redaction policy")
+        result.acknowledgeable = False
+        return result
+
+    def _check_triggers(self, table: Table, columns: Sequence[str]) -> Capability:
+        view = self._readable("dba_triggers")
+        if table.triggers or view is None:
+            own = table.schema == self._context("SESSION_USER") or self._has_privilege("CREATE ANY TRIGGER")
+            if table.triggers or own:
+                return super()._check_triggers(table, columns)
+            return self._hidden("triggers", "DBA_TRIGGERS")
+        rows = self.query(f"SELECT trigger_name FROM {view} WHERE table_owner = {PH} AND table_name = {PH} "
+                          "AND status = 'ENABLED' AND triggering_event LIKE '%UPDATE%'",
+                          (table.schema, table.name))
+        return self._found("triggers", [r[0] for r in rows],
+                           "UPDATE triggers may copy original values elsewhere, disable them on the copy",
+                           "no enabled UPDATE trigger")
+
+    def _check_materialized_views(self, table: Table, columns: Sequence[str]) -> Capability:
+        view = self._readable("dba_dependencies")
+        rows = self.query(
+            f"SELECT owner, name FROM {view or 'all_dependencies'} WHERE type = 'MATERIALIZED VIEW' "
+            f"AND referenced_type = 'TABLE' AND referenced_owner = {PH} AND referenced_name = {PH}",
+            (table.schema, table.name))
+        names = [f"{o}.{n}" for o, n in rows if (o, n) != (table.schema, table.name)]
+        if not names and view is None:
+            return self._hidden("materialized_views", "DBA_DEPENDENCIES")
+        return self._found("materialized_views", names, "materialized views keep original values until refreshed",
+                           "no materialized view reads this table")
+
+    def _check_flashback_archive(self, table: Table, columns: Sequence[str]) -> Capability:
+        if self.version < 11:
+            return Capability("flashback_archive", NOT_APPLICABLE, "no flashback archive before Oracle 11g")
+        view = self._readable("dba_flashback_archive_tables")
+        if view is None:
+            return self._hidden("flashback_archive", "DBA_FLASHBACK_ARCHIVE_TABLES")
+        rows = self.query(f"SELECT flashback_archive_name FROM {view} WHERE owner_name = {PH} AND table_name = {PH}",
+                          (table.schema, table.name))
+        return self._found("flashback_archive", [r[0] for r in rows], "the archive keeps every original value",
+                           "no flashback archive")
+
+    def _check_outbound(self) -> Capability:
+        view = self._readable("dba_db_links")
+        links = self.query(f"SELECT COUNT(*) FROM {view or 'all_db_links'}")[0][0]
+        found = [f"{links} database link(s)"]
+        jobs = self._readable("dba_scheduler_jobs") if self.version >= 10 else self._readable("dba_jobs")
+        if jobs:
+            enabled = "enabled = 'TRUE'" if self.version >= 10 else "broken = 'N'"
+            owner = "owner" if self.version >= 10 else "schema_user"
+            count = self.query(f"SELECT COUNT(*) FROM {jobs} WHERE {enabled} AND "
+                               f"{self._owner_scope(owner, None)[0]}")[0][0]
+            found.append(f"{count} enabled job(s)")
+        active = [f for f in found if not f.startswith("0 ")]
+        if not active and (view is None or jobs is None):
+            return self._hidden("outbound", "DBA_DB_LINKS or DBA_SCHEDULER_JOBS")
+        return self._found("outbound", active, "this database can reach other systems",
+                           "no database link and no enabled job")
+
+    def _check_external_replication(self) -> Capability:
+        return Capability("external_replication", UNKNOWN,
+                          "SQL cannot show GoldenGate or other external capture: the target approval must "
+                          "record who confirmed the isolation", acknowledgeable=True)
 
     def default_schema(self) -> str:
         return self.query("SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual")[0][0]
@@ -178,6 +393,11 @@ class OracleAdapter(Adapter):
         )
         # virtual columns arrived in 11g
         virtual_column = "c.virtual_column" if self.version >= 11 else "'NO'"
+        comments = {
+            (owner, table, column): text for owner, table, column, text in self.query(
+                "SELECT owner, table_name, column_name, comments FROM all_col_comments "
+                f"WHERE comments IS NOT NULL AND {self._owner_scope('owner', schemas)[0]}", params)
+        }
         columns = []
         for row in self.query(
             "SELECT c.owner, c.table_name, c.column_name, c.data_type, c.nullable, c.char_length, "
@@ -224,6 +444,7 @@ class OracleAdapter(Adapter):
                 scale=int(scale) if scale is not None else None,
                 # the catalog calls XMLTYPE columns virtual because of how they are stored
                 generated=virtual == "YES" and kind != "xml", int_max=int_max,
+                comment=comments.get((owner, table, name), ""),
             )))
         keys = self.query(
             "SELECT i.table_owner, i.table_name, i.index_name, "
@@ -244,7 +465,25 @@ class OracleAdapter(Adapter):
             params,
         )
         stats = self.query(f"SELECT t.owner, t.table_name, t.num_rows FROM all_tables t WHERE {scope}", params)
-        return build_tables(columns, keys, fks, triggers, stats)
+        tables = build_tables(columns, keys, fks, triggers, stats)
+        by_name = {(t.schema, t.name): t for t in tables}
+        for owner, name, column in self.query(
+            "SELECT owner, name, column_name FROM all_part_key_columns WHERE object_type LIKE 'TABLE%' "
+            f"AND {self._owner_scope('owner', schemas)[0]} UNION ALL "
+            "SELECT owner, name, column_name FROM all_subpart_key_columns WHERE object_type LIKE 'TABLE%' "
+            f"AND {self._owner_scope('owner', schemas)[0]}", [*params, *params],
+        ):
+            if (owner, name) in by_name:
+                by_name[(owner, name)].partitioned = True
+                by_name[(owner, name)].partition_columns.append(column)
+        for owner, name, index, kind in self.query(
+            "SELECT table_owner, table_name, index_name, index_type FROM all_indexes "
+            "WHERE uniqueness = 'UNIQUE' AND index_type LIKE 'FUNCTION%' "
+            f"AND {self._owner_scope('table_owner', schemas)[0]}", params,
+        ):
+            if (owner, name) in by_name:
+                by_name[(owner, name)].special_indexes.append(SpecialIndex(index, str(kind).lower()))
+        return tables
 
     def _foreign_key_rows(self) -> list[tuple]:
         return self.query(
@@ -271,6 +510,9 @@ class OracleAdapter(Adapter):
         validate = "VALIDATE" if self._constraint_flags(fk)[1] == "VALIDATED" else "NOVALIDATE"
         return f"{target} DISABLE CONSTRAINT {name}", f"{target} ENABLE {validate} CONSTRAINT {name}"
 
+    def constraint_state(self, fk: ForeignKeyRef) -> list[str]:
+        return [str(x) for x in self._constraint_flags(fk)]
+
     def constraint_active(self, fk: ForeignKeyRef) -> bool:
         return self._constraint_flags(fk)[0] == "ENABLED"
 
@@ -290,6 +532,24 @@ class OracleAdapter(Adapter):
         if found is not None and found.kind == "xml":
             return f"XMLTYPE({PH})"
         return PH
+
+    def _prefix_expr(self, table: Table, column: str, chars: int) -> str:
+        found = table.column(column)
+        expression = self.quote(column)
+        if found is not None and found.kind in ("json", "xml"):
+            expression = self._read_expr(table, column).rsplit(" AS ", 1)[0]
+        elif found is not None and "LOB" not in found.data_type:
+            return f"SUBSTR({expression}, 1, {int(chars)})"
+        return f"DBMS_LOB.SUBSTR({expression}, {int(chars)}, 1)"
+
+    def _first_rows_sql(self, select_list: str, source: str, limit: int) -> str:
+        return f"SELECT {select_list} FROM {source} {'AND' if ' WHERE ' in source else 'WHERE'} ROWNUM <= {int(limit)}"
+
+    def partitions(self, table: Table) -> list[str]:
+        name = self.qualified(table.schema, table.name)
+        return [f"{name} PARTITION ({self.quote(row[0])})" for row in self.query(
+            f"SELECT partition_name FROM all_tab_partitions WHERE table_owner = {PH} AND table_name = {PH} "
+            "ORDER BY partition_position", (table.schema, table.name))]
 
     def copy_checks(self) -> list:
         return [self._materialized_views, self._flashback_archive, self._statistics]
@@ -344,6 +604,12 @@ class OracleAdapter(Adapter):
         if self.version >= 12:
             return f"{ordered} FETCH FIRST {int(limit)} ROWS ONLY"
         return f"SELECT * FROM ({ordered}) WHERE ROWNUM <= {int(limit)}"
+
+    def _key_offset_sql(self, select_list, source, where, order, skip) -> str:
+        where_sql = f" WHERE {where}" if where else ""
+        ordered = f"SELECT {select_list} FROM {source}{where_sql} ORDER BY {order}"
+        return (f"SELECT {select_list} FROM (SELECT s.*, ROWNUM AS dbmasker_rn FROM ({ordered}) s "
+                f"WHERE ROWNUM <= {int(skip) + 1}) WHERE dbmasker_rn = {int(skip) + 1}")
 
     def stream_row_ids(
         self, table: Table, columns: Sequence[str], size: int
