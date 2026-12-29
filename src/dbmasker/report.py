@@ -79,7 +79,7 @@ def coverage_rows(manifest: Manifest) -> list[list]:
 
 
 def _finding_row(f: Finding) -> list:
-    return [f.schema, f.table, f.column, f.data_type, BY_ID[f.category].label, f.confidence, f.sensitivity,
+    return [f.schema, f.table, f.column, f.data_type, (BY_ID[f.category].label if f.category in BY_ID else f.category), f.confidence, f.sensitivity,
             f.action, f.evidence,
             f.row_estimate, f.method, f.advice]
 

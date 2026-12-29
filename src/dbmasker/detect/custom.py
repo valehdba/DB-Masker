@@ -113,7 +113,7 @@ def parse(data: dict) -> RuleSet:
     seen = set()
     for rule in found.rules:
         rule.check()
-        if rule.id in seen or rule.id in _BUILT_IN:
+        if rule.id in seen or rule.id in BUILT_IN:
             raise InputError(f"the rule id '{rule.id}' is used twice, or belongs to a built-in rule")
         seen.add(rule.id)
     return found
@@ -138,7 +138,7 @@ def save(rule_set: RuleSet, path: Path | None = None) -> None:
     _register(rule_set)
 
 
-_BUILT_IN = frozenset(rules.BY_ID)
+BUILT_IN = frozenset(rules.BY_ID)
 
 
 def _register(rule_set: RuleSet) -> None:

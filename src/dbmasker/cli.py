@@ -13,6 +13,7 @@ import os
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 
 from dbmasker import __version__
@@ -30,6 +31,7 @@ from dbmasker.engine.approval import (
     seal,
     set_aside,
 )
+from dbmasker.engine.history import record_scan
 from dbmasker.engine.runner import JobRunner, PreflightError, TableProgress, discard_job
 from dbmasker.engine.state import JobState
 from dbmasker.engine.targets import ENVIRONMENTS, approve, match_target, targets_path
@@ -241,9 +243,11 @@ def _cmd_scan(args) -> int:
     if kept:
         print(f"The existing plan was moved to {kept}")
     cancel = _on_interrupt("Stopping after the current table...")
+    began = time.monotonic()
     with create_adapter(config) as adapter:
         result = scan(adapter, args.schema, args.sample, _scan_progress, cancel, profile=args.profile,
                       mode=args.mode, deep=args.deep, inventory=inventory, exclusions=exclusions)
+    record_scan(result, config.label(), time.monotonic() - began)
     for f in result.findings:
         advice = f.method if f.action == "mask" else f"{f.action.upper()} ({f.advice})"
         print(f"{f.confidence:6} {f.schema}.{f.table}.{f.column}: {f.category} -> {advice}")

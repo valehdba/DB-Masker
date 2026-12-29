@@ -652,7 +652,8 @@ def rule_from(column: Column, finding) -> MaskRule:
     """The rule for a finding: its own method when it names one, otherwise the category's."""
     from dbmasker.detect.rules import BY_ID
 
-    special = finding.method != BY_ID[finding.category].method or bool(finding.params)
+    known = BY_ID.get(finding.category)
+    special = known is None or finding.method != known.method or bool(finding.params)
     if special and column.kind in METHODS[finding.method].kinds:
         return MaskRule(column.name, finding.method, dict(finding.params), finding.category)
     return suggest_rule(column, finding.category, finding.params)
