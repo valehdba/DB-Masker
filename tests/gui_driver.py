@@ -16,9 +16,11 @@ from dbmasker.models import ConnectionConfig
 
 
 def application() -> QApplication:
-    app = QApplication.instance() or QApplication([])
-    app.setApplicationName("DB Masker")
-    install("en")
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+        app.setApplicationName("DB Masker")
+        install("en")
     return app
 
 

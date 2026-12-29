@@ -87,7 +87,7 @@ class MySQLAdapter(Adapter):
     def compatibility(self) -> tuple[bool, str]:
         version = str(self.conn.server_version)
         tested = version.startswith("8.") and "maria" not in version.lower()
-        return not tested, f"PyMySQL {pymysql.__version__}, server {version}" + (
+        return not tested, f"PyMySQL {pymysql.VERSION_STRING}, server {version}" + (
             "" if tested else ": outside of the tested versions (8.0 and 8.4)")
 
     def update_rights(self, tables: Sequence[Table]) -> tuple[int | None, int]:

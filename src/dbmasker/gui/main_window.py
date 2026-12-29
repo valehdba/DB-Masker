@@ -134,7 +134,8 @@ class Sidebar(QFrame):
         self._arrange()
 
     def _arrange(self) -> None:
-        self.setFixedWidth(NARROW if self.collapsed else WIDE)
+        longest = max(self.fontMetrics().horizontalAdvance(text) for _, text, _ in self.buttons.values())
+        self.setFixedWidth(NARROW if self.collapsed else min(max(WIDE, longest + 92), 300))
         self.fold.set_icon("chevron-right" if self.collapsed else "chevron-left")
         tip = tr("Expand navigation") if self.collapsed else tr("Collapse navigation")
         self.fold.setToolTip(tip)
@@ -403,6 +404,7 @@ class MainWindow(QMainWindow):
                     if area.widget() is self.options:
                         area.takeWidget()
                 here.setWidget(self.options)
+                here.updateGeometry()  # the pane follows the width of its new content
                 self.options.show()
         widget.shown()
         if page == "scan" and isinstance(detail, list):

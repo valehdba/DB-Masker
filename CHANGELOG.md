@@ -1,5 +1,42 @@
 # Changelog
 
+## 2.0.0 (not released)
+
+### Changed: action needed
+- Masking runs only on databases you approved (`target approve`, or **Register this database**). Production,
+  replicas, read-only and unknown databases are refused with exit code 6.
+- Plans carry scan evidence and a seal. Plans of 1.x open for reading and need `revalidate` before they run.
+- Incomplete scans return 3 and produce drafts. Exit codes: 0 ok, 1 runtime, 2 arguments, 3 incomplete discovery,
+  4 verification failed, 5 plan/policy/key, 6 unsafe target, 130 cancelled.
+- Dry runs hide original values (`--show-originals` shows them).
+- `--tls verify` is refused for SQL Server, whose driver cannot verify certificates.
+
+### Added
+- New desktop interface: dashboard, connection check, database explorer, scan, own classification rules,
+  relationships, plan designer with undo, policies, validation, execution with live figures, job history,
+  verification, reports (HTML, PDF, XLSX, CSV, JSON), settings and logs. Light, dark and high contrast.
+  English, Azerbaijani, Turkish and Russian.
+- Shared mapping profiles: equal values become equal results in several databases and engines.
+- Discovery profile for telecom and Azerbaijan: MSISDN in every notation, SIM and device ids, local ids.
+- Coverage of every table and column in each scan, spread sampling over partitions, `--deep`, `--inventory`,
+  `--exclude` with a reason.
+- Strict verification of every row, and a release decision that stays closed while anything is open.
+- Safety checks before writing: row filters, dynamic masking, triggers, history, change capture, replication,
+  storage engine, composite and expression keys.
+- Large tables are divided between several workers (`--split-rows`).
+- Preview of the first 100 rows of a table by right click.
+- Main events (connection, approval, scan, job) are in the application log, without values.
+
+### Fixed
+- A failed sample was counted as a scanned table, and a partial scan returned success.
+- The documentation promised equal values across databases with one passphrase. That never worked.
+- Azerbaijani phone numbers without `+`, or stored as numbers, were missed; text inside JSON was not searched.
+- Job files held the masking key in plain text; errors and reports could quote values.
+- With a passphrase the credential store is not opened any more: on a server its dialog blocked the job.
+- The advice for colliding numeric keys named methods that do not fit numbers.
+- **Retry failed** left out tables that had been denied.
+- PyInstaller found the application only when it was also installed.
+
 ## 1.4.0
 
 ### Fixed

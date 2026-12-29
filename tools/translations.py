@@ -37,7 +37,11 @@ def dynamic() -> set[str]:
     return found | {
         "PASS", "WARNING", "BLOCK", "BLOCKED", "FAIL", "UNKNOWN", "NOT APPLICABLE", "INFO", "Completed", "Failed",
         "Interrupted", "Partially Completed", "Recovery Required", "Cancelled", "Incomplete", "sampled", "done",
-        "pending", "running", "failed", "denied", "empty", "stopped", "not scanned", "rows hidden", "missing"}
+        "pending", "running", "failed", "denied", "empty", "stopped", "not scanned", "rows hidden", "missing", "INCOMPLETE", "Full", "Partial", "Sampled", "Unverified",
+        "READY", "COMPLETED", "FAILED", "INTERRUPTED", "RUNNING",
+        "CANCELLING", "DRAFT", "APPROVED", "MANUAL REVIEW REQUIRED", "READY FOR APPROVED USE",
+        "VERIFICATION FAILED", "VERIFICATION INCOMPLETE", "RECOVERY REQUIRED", "Enabled", "Disabled",
+        "High", "Medium", "Low"}
 
 
 def _texts(value: object) -> list[str]:

@@ -1,6 +1,6 @@
 """Screenshots of the real application working on a synthetic database.
 
-    DBMASKER_TEST_PASSWORD=... python tools/screenshots.py HOST:PORT docs/screenshots [WIDTHxHEIGHT]
+    DBMASKER_TEST_PASSWORD=... python tools/screenshots.py HOST:PORT docs/screenshots [WIDTHxHEIGHT [LANGUAGE]]
 
 Creates and drops a database ``dbm_demo_<process id>`` on that PostgreSQL test server.
 """
@@ -34,6 +34,7 @@ def main() -> None:
     user, password = os.environ.get("DBMASKER_TEST_USER", "postgres"), os.environ["DBMASKER_TEST_PASSWORD"]
     support.use_memory_keyring()
 
+    from dbmasker.gui.i18n import install
     from dbmasker.gui.main_window import MainWindow
     from dbmasker.gui.services import profiles
     from dbmasker.logging_setup import setup_logging
@@ -43,6 +44,7 @@ def main() -> None:
     demo_data.create(server, int(port), NAME, user, password)
     try:
         app = driver.application()
+        install(sys.argv[4] if len(sys.argv) > 4 else "en")
         window = MainWindow()
         window.resize(int(width), int(height))
         window.show()

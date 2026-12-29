@@ -35,6 +35,7 @@ from dbmasker.gui.components.basics import (
     button,
     form_layout,
     label,
+    narrow,
     scrolled,
     splitter,
 )
@@ -167,7 +168,7 @@ class PlanPage(Page):
         right = Panel(tr("Settings"))
         self.chosen = label(tr("Select one or more columns"), "muted", wrap=True)
         self.editor = RuleEditor()
-        self.whole = QComboBox()
+        self.whole = narrow(QComboBox())
         for key, title in (("selection", tr("the selected columns")), ("category", tr("all columns of this category")),
                            ("schema", tr("all matching columns of this schema"))):
             self.whole.addItem(title, key)
