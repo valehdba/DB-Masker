@@ -15,7 +15,7 @@ _KINDS = {
     "int2": "int", "int4": "int", "int8": "int",
     "numeric": "decimal", "float4": "float", "float8": "float", "money": "other",
     "date": "date", "timestamp": "datetime", "timestamptz": "datetime",
-    "uuid": "uuid", "bytea": "binary", "bool": "bool", "json": "json", "jsonb": "json",
+    "uuid": "uuid", "bytea": "binary", "bool": "bool", "json": "json", "jsonb": "json", "xml": "xml",
 }
 _INT_MAX = {"int2": 2**15 - 1, "int4": 2**31 - 1, "int8": 2**63 - 1}
 
@@ -172,8 +172,14 @@ class PostgresAdapter(Adapter):
             (fk.schema, fk.table, fk.name),
         )[0][0])
 
+    def _read_expr(self, table: Table, column: str) -> str:
+        found = table.column(column)
+        if found is not None and found.kind in ("json", "xml"):
+            return f"{self.quote(column)}::text"
+        return self.quote(column)
+
     def sample_rows(self, table: Table, columns: Sequence[str], limit: int) -> list[tuple]:
-        select_list = ", ".join(self.quote(c) for c in columns)
+        select_list = self._select_list(table, columns)
         source = self.qualified(table.schema, table.name)
         try:
             if table.row_estimate > 1_000_000 and not table.partitioned:
@@ -196,7 +202,7 @@ class PostgresAdapter(Adapter):
         self, table: Table, columns: Sequence[str], size: int
     ) -> Iterator[list[tuple[tuple, tuple]]]:
         # A cursor keeps the snapshot taken at DECLARE, so rows we update are not revisited.
-        select_list = ", ".join(self.quote(c) for c in columns)
+        select_list = self._select_list(table, columns)
         cursor = self.conn.cursor(name="dbmasker_stream")
         cursor.execute(
             f"SELECT tableoid::text, ctid::text, {select_list} "

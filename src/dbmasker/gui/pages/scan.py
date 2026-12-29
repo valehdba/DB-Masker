@@ -266,7 +266,7 @@ class ScanPage(QWidget):
             table = self.state.tables.get((finding.schema, finding.table))
             column = table.column(finding.column) if table else None
             if checked and column:
-                self.state.plan.add(finding.schema, finding.table, suggest_rule(column, finding.category))
+                self.state.plan.add(finding.schema, finding.table, suggest_rule(column, finding.category, finding.params))
                 added += 1
         if not added:
             show_error(self, "Nothing selected", "Run a scan and check at least one column.")

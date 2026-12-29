@@ -128,7 +128,10 @@ steps for your engine when a job finishes. Then scan again and test the applicat
 
 ## Limitations
 
-- Binary, JSON, XML and array columns are not scanned; they can only be set to NULL.
+- Binary and array columns are not scanned; they can only be set to NULL.
+- JSON / XML: fields are found by sampling; a field that only appears in unsampled rows is masked
+  only if its text holds an email, IBAN, card or phone number. Key, element and attribute *names*
+  are never changed. XML with entity declarations is refused.
 - The scanner samples rows and uses heuristics. It can miss data: review the schema yourself.
 - Foreign key masking needs a method that keeps values distinct (keyed hash, fake email, format
   preserving, phone, Turkish ID) and columns of the same data type.
@@ -141,6 +144,24 @@ steps for your engine when a job finishes. Then scan again and test the applicat
   not available (encryption can be required).
 - Tested against PostgreSQL 14 and 17, MySQL 8.0, SQL Server 2022 and Oracle 23ai Free.
   MariaDB and older Oracle or SQL Server releases are not tested.
+
+## JSON and XML
+
+The scan looks inside `json`, `jsonb`, `xml`, `XMLTYPE` and text columns that hold documents,
+and proposes the method **JSON / XML fields** with one rule per path:
+
+```
+/customer/email = email
+/customer/@phone = phone
+/orders/*/card = credit_card
+```
+
+`*` stands for any array position. Only the listed values are rewritten, so key order, number
+precision and namespaces are preserved, and a value masks the same way inside a document as in
+an ordinary column. With `scrub_other` (default) the remaining text is also searched for emails,
+IBANs, card and phone numbers. A value that is not a valid document stops the job
+(`invalid_values = mask` replaces it in text columns instead). **Review the field list**: add
+any path the sample missed.
 
 ## Foreign keys and verification
 

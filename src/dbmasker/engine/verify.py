@@ -9,13 +9,14 @@ from dataclasses import dataclass
 
 from dbmasker.db.base import Adapter
 from dbmasker.engine.state import _canonical
+from dbmasker.masking import documents
 from dbmasker.masking.methods import Masker
 from dbmasker.models import ForeignKeyRef, Table
 
 SAMPLE_SIZE = 1000
 _CHUNK = 1000
 #: Methods that replace every value, so an original showing up afterwards is a finding.
-_STRICT = {"hash", "email", "format_preserving", "phone", "credit_card", "iban", "tckn", "redact"}
+_STRICT = {"hash", "email", "format_preserving", "phone", "credit_card", "iban", "tckn", "redact", "document"}
 #: Output that cannot be mistaken for another row's original.
 _DISJOINT = {"hash", "email", "redact"}
 #: Shorter values come from a space so small that a coincidental match means nothing.
@@ -39,8 +40,30 @@ def _fingerprint(secret: bytes, key: tuple, value: object) -> str:
     return digest(secret, "\x1f".join([*(_canonical(k) for k in key), _canonical(value)]))
 
 
+Parts = Callable[[object], list[tuple[str, str]]]  # value -> (where in the value, text)
+
+
+def whole(value: object) -> list[tuple[str, str]]:
+    return [("", _canonical(value))]
+
+
+def document_parts(masker: Masker) -> Parts:
+    """The values inside a document that must be gone afterwards: fields with a strict method."""
+    strict = {path for path, f in masker.fields.items() if f["rule"].method in _STRICT | {"nullify"}}
+
+    def parts(value: object) -> list[tuple[str, str]]:
+        try:
+            found = documents.leaves(str(value))
+        except documents.DocumentError:
+            return []
+        return [(leaf.path, leaf.value) for leaf in found if leaf.path in strict and leaf.value]
+
+    return parts
+
+
 def sample_digests(
-    adapter: Adapter, table: Table, columns: list[str], key: list[str], secret: bytes
+    adapter: Adapter, table: Table, columns: list[str], key: list[str], secret: bytes,
+    parts: dict[str, Parts] | None = None,
 ) -> dict:
     """Keyed fingerprints of some original values: they can be searched for, not read back.
 
@@ -52,10 +75,12 @@ def sample_digests(
     found = {}
     for i, column in enumerate(columns, start=width):
         marks: dict[str, set] = {"long": set(), "short": set()}
+        split = (parts or {}).get(column, whole)
         for row in rows:
             if row[i] not in (None, ""):
-                size = "long" if len(_canonical(row[i])) >= _MIN_STRICT_LENGTH else "short"
-                marks[size].add(_fingerprint(secret, row[:width], row[i]))
+                for where, text in split(row[i]):
+                    size = "long" if len(text) >= _MIN_STRICT_LENGTH else "short"
+                    marks[size].add(_fingerprint(secret, (*row[:width], where), text))
         found[column] = {"key": key, "long": sorted(marks["long"]), "short": sorted(marks["short"])}
     return found
 
@@ -87,7 +112,7 @@ def predict_collisions(
 
 def verify_column(
     adapter: Adapter, table: Table, column: str, method: str, samples: dict, secret: bytes,
-    stop: Callable[[], None],
+    stop: Callable[[], None], split: Parts = whole,
 ) -> Check:
     name = table.full_name
     if method == "nullify":
@@ -105,11 +130,12 @@ def verify_column(
         stop()
         for *key_values, value in rows:
             if value not in (None, ""):
-                mark = _fingerprint(secret, tuple(key_values), value)
-                if mark in long:
-                    hits_long.add(mark)
-                elif mark in short:
-                    hits_short.add(mark)
+                for where, text in split(value):
+                    mark = _fingerprint(secret, (*key_values, where), text)
+                    if mark in long:
+                        hits_long.add(mark)
+                    elif mark in short:
+                        hits_short.add(mark)
     adapter.rollback()
     hits = len(hits_long) + len(hits_short)
     what = "sampled rows" if key else "sampled originals"

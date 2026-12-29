@@ -114,7 +114,7 @@ def _cmd_scan(args) -> int:
         print(f"{f.confidence:6} {f.schema}.{f.table}.{f.column}: {f.category} -> {f.method}")
         if order[f.confidence] >= order[args.min_confidence]:
             column = tables[(f.schema, f.table)].column(f.column)
-            plan.add(f.schema, f.table, suggest_rule(column, f.category))
+            plan.add(f.schema, f.table, suggest_rule(column, f.category, f.params))
     with open(args.plan, "w", encoding="utf-8") as handle:
         json.dump(plan.to_dict(), handle, indent=2)
     print(f"\n{len(result.findings)} findings in {result.scanned_tables} tables. "

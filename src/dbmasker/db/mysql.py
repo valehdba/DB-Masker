@@ -168,7 +168,7 @@ class MySQLAdapter(Adapter):
         self.commit()
 
     def sample_rows(self, table: Table, columns: Sequence[str], limit: int) -> list[tuple]:
-        select_list = ", ".join(self.quote(c) for c in columns)
+        select_list = self._select_list(table, columns)
         try:
             return self.query(
                 f"SELECT {select_list} FROM {self.qualified(table.schema, table.name)} LIMIT {int(limit)}"

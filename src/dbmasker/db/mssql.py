@@ -17,7 +17,7 @@ _KINDS = {
     "tinyint": "int", "smallint": "int", "int": "int", "bigint": "int",
     "decimal": "decimal", "numeric": "decimal", "float": "float", "real": "float",
     "date": "date", "datetime": "datetime", "datetime2": "datetime", "smalldatetime": "datetime",
-    "uniqueidentifier": "uuid", "binary": "binary", "varbinary": "binary", "bit": "bool",
+    "uniqueidentifier": "uuid", "binary": "binary", "varbinary": "binary", "bit": "bool", "xml": "xml",
     "timestamp": "other",
 }
 _INT_MAX = {"tinyint": 255, "smallint": 2**15 - 1, "int": 2**31 - 1, "bigint": 2**63 - 1}
@@ -194,8 +194,14 @@ class MSSQLAdapter(Adapter):
     def constraint_active(self, fk: ForeignKeyRef) -> bool:
         return not self._foreign_key_flags(fk)[0]
 
+    def _read_expr(self, table: Table, column: str) -> str:
+        found = table.column(column)
+        if found is not None and found.kind == "xml":
+            return f"CAST({self.quote(column)} AS nvarchar(max)) AS {self.quote(column)}"
+        return self.quote(column)
+
     def sample_rows(self, table: Table, columns: Sequence[str], limit: int) -> list[tuple]:
-        select_list = ", ".join(self.quote(c) for c in columns)
+        select_list = self._select_list(table, columns)
         try:
             return self.query(
                 f"SELECT TOP ({int(limit)}) {select_list} FROM {self.qualified(table.schema, table.name)}"

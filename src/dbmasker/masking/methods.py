@@ -18,7 +18,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from dbmasker.detect import validators as v
-from dbmasker.masking import lists
+from dbmasker.masking import documents, lists
 from dbmasker.models import Column, MaskRule
 
 _LOWER = "abcdefghijklmnopqrstuvwxyz"
@@ -262,7 +262,8 @@ class Method:
 
 _TEXT = ("string",)
 _NUMTEXT = ("string", "int", "decimal")
-_ANY = ("string", "int", "decimal", "float", "date", "datetime", "uuid", "binary", "bool", "json", "other")
+_ANY = ("string", "int", "decimal", "float", "date", "datetime", "uuid", "binary", "bool", "json", "xml",
+        "other")
 
 METHODS: dict[str, Method] = {
     m.id: m
@@ -302,6 +303,9 @@ METHODS: dict[str, Method] = {
                "Deterministic value in [min, max].", None, params={"min": 0, "max": 1000}),
         Method("text_scrub", "Scrub PII inside text", _TEXT, "Replace emails, phones, cards, IBANs.",
                _text_scrub),
+        Method("document", "JSON / XML fields", ("string", "json", "xml"),
+               "Mask chosen fields inside a document. One 'path = method' per line.", None,
+               params={"fields": [], "scrub_other": True, "invalid_values": "fail"}),
     ]
 }
 
@@ -373,6 +377,8 @@ class Masker:
         self.method = METHODS[rule.method]
         self.column = column
         self.params = {**self.method.params, **rule.params}
+        if rule.method == "document":
+            self.fields = self._document_fields(secret)
         if rule.method == "custom_list":
             self.params["_values"] = lists.resolve(str(self.params.get("list", "")))
         # equal values of one category mask equally, across tables and schemas
@@ -385,6 +391,8 @@ class Masker:
             return value
         if method == "nullify":
             return None
+        if method == "document":
+            return self._document(value)
         if method == "fixed":
             return self._constant()
         if method in ("date_shift", "date_year"):
@@ -409,6 +417,88 @@ class Masker:
         except (ValueError, ArithmeticError) as exc:
             raise MaskingError(f"column {column.name}: {method} produced a non-numeric value") from exc
 
+    # -- documents ----------------------------------------------------------------
+    def _document_fields(self, secret: bytes) -> dict[str, dict]:
+        """Per path: a masker for each value type the field may hold."""
+        found = {}
+        for spec in self.params.get("fields") or []:
+            method = spec.get("method", "")
+            if method not in METHODS or method == "document":
+                raise MaskingError(f"{spec.get('path')}: unknown method '{method}'")
+            rule = MaskRule(spec["path"], method, dict(spec.get("params") or {}), spec.get("category", ""))
+            found[spec["path"]] = {"rule": rule, "secret": secret, "maskers": {}}
+        if not found and not self.params.get("scrub_other", True):
+            raise MaskingError("document: list at least one field or keep scrub_other on")
+        if self.params.get("invalid_values", "fail") not in ("fail", "mask"):
+            raise MaskingError("invalid_values must be 'fail' or 'mask'")
+        return found
+
+    def _inner(self, field_: dict, kind: str) -> Masker:
+        """The field's rule applied to a value of ``kind``, falling back when it does not fit."""
+        if kind not in field_["maskers"]:
+            rule = field_["rule"]
+            if kind not in METHODS[rule.method].kinds:
+                rule = MaskRule(rule.column, "format_preserving", {}, rule.category)
+            column = Column(rule.column, kind, kind)
+            field_["maskers"][kind] = Masker(rule, column, field_["secret"])
+        return field_["maskers"][kind]
+
+    def _leaf_value(self, field_: dict, leaf: documents.Leaf) -> str | None:
+        method = field_["rule"].method
+        if method == "nullify":
+            return None
+        if leaf.value == "":
+            return leaf.value
+        if leaf.kind == "number":
+            if method == "fixed":
+                return "0"
+            plain = re.fullmatch(r"-?\d+", leaf.value)
+            number = int(leaf.value) if plain else Decimal(leaf.value)
+            out = self._inner(field_, "int" if plain else "decimal")(number)
+            return None if out is None else str(out)
+        if method in ("date_shift", "date_year"):
+            for kind in (dt.date, dt.datetime):
+                try:
+                    parsed = kind.fromisoformat(leaf.value)
+                except ValueError:
+                    continue
+                masked = self._inner(field_, "date" if kind is dt.date else "datetime")(parsed)
+                return masked.isoformat()
+            return self._inner({**field_, "rule": MaskRule(leaf.path, "format_preserving", {}, ""),
+                                "maskers": {}}, "string")(leaf.value)
+        return str(self._inner(field_, "string")(leaf.value))
+
+    def _scrub(self, text: str) -> str:
+        if text.isdigit():  # bare numbers are usually identifiers of records, not phones
+            return text
+        return _text_scrub(text, self.keyed, {}, self.column)
+
+    def _document(self, value: Any) -> str:
+        if not isinstance(value, str):
+            raise MaskingError(f"column {self.column.name}: expected document text, got {type(value).__name__}")
+        try:
+            found = documents.leaves(value)
+        except documents.DocumentError as exc:
+            if self.params.get("invalid_values") == "mask" and self.column.kind == "string":
+                return _fit("MASKED", self.column)
+            raise MaskingError(f"column {self.column.name}: {exc}") from exc
+        changes = []
+        for leaf in found:
+            field_ = self.fields.get(leaf.path)
+            if field_:
+                new = self._leaf_value(field_, leaf)
+            elif leaf.kind != "number" and self.params.get("scrub_other", True):
+                new = self._scrub(leaf.value)
+            else:
+                continue
+            if new != leaf.value:
+                changes.append((leaf, new))
+        out = documents.rewrite(value, changes)
+        if self.column.max_length is not None and len(_fit(out, self.column)) < len(out):
+            # cutting a document would corrupt it
+            raise MaskingError(f"column {self.column.name}: masked document does not fit the column")
+        return out
+
     def _constant(self) -> Any:
         raw, kind = self.params.get("value", "MASKED"), self.column.kind
         try:
@@ -431,12 +521,14 @@ def default_params(method: str, category_params: dict | None = None) -> dict:
     return {**METHODS[method].params, **(category_params or {})}
 
 
-def suggest_rule(column: Column, category_id: str) -> MaskRule:
+def suggest_rule(column: Column, category_id: str, found_params: dict | None = None) -> MaskRule:
     """The recommended rule for a finding, adjusted to the column type and size."""
     from dbmasker.detect.rules import BY_ID
 
     category = BY_ID[category_id]
     method, params = category.method, dict(category.params)
+    if category_id == "document":
+        return MaskRule(column.name, method, {**params, **(found_params or {})}, category_id)
     if column.kind not in METHODS[method].kinds:
         method = "format_preserving" if column.kind in _NUMTEXT else "nullify"
         params = {}
