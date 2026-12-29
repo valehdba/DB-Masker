@@ -11,44 +11,45 @@ from dbmasker.detect.scanner import scan
 from dbmasker.models import ConnectionConfig, MaskPlan, MaskRule, TablePlan
 
 ROWS = 1500
-USER = "dbm_t_low"
 
 
 def make_limited_user(db, password):
     """A user that may read and update the one table, and read who the server is."""
     run, table = db.adapter.execute, db.t("dbm_t_priv")
+    # logins belong to the server: test runs in two databases must not share one
+    user = "dbm_t_low2" if "dbm2" in (db.config.database, db.config.user) else "dbm_t_low"
     if db.engine == "postgresql":
-        if db.adapter.query(f"SELECT COUNT(*) FROM pg_roles WHERE rolname = '{USER}'")[0][0]:
-            run(f"DROP OWNED BY {USER}")
-            run(f"DROP ROLE {USER}")
-        run(f"CREATE ROLE {USER} LOGIN PASSWORD '{password}'")
-        run(f"GRANT SELECT, UPDATE ON {table} TO {USER}")
-        name = USER
+        if db.adapter.query(f"SELECT COUNT(*) FROM pg_roles WHERE rolname = '{user}'")[0][0]:
+            run(f"DROP OWNED BY {user}")
+            run(f"DROP ROLE {user}")
+        run(f"CREATE ROLE {user} LOGIN PASSWORD '{password}'")
+        run(f"GRANT SELECT, UPDATE ON {table} TO {user}")
+        name = user
     elif db.engine == "mysql":
-        run(f"DROP USER IF EXISTS '{USER}'@'%%'")
-        run(f"CREATE USER '{USER}'@'%%' IDENTIFIED BY '{password}'")
-        run(f"GRANT SELECT, UPDATE, TRIGGER ON {table} TO '{USER}'@'%%'")
-        run(f"GRANT REPLICATION CLIENT, REPLICATION SLAVE ON *.* TO '{USER}'@'%%'")
-        name = USER
+        run(f"DROP USER IF EXISTS '{user}'@'%%'")
+        run(f"CREATE USER '{user}'@'%%' IDENTIFIED BY '{password}'")
+        run(f"GRANT SELECT, UPDATE, TRIGGER ON {table} TO '{user}'@'%%'")
+        run(f"GRANT REPLICATION CLIENT, REPLICATION SLAVE ON *.* TO '{user}'@'%%'")
+        name = user
     elif db.engine == "mssql":
         db.adapter.commit()
         db.adapter.conn.autocommit(True)
-        run(f"IF USER_ID('{USER}') IS NOT NULL DROP USER {USER}")
-        run(f"IF SUSER_ID('{USER}') IS NOT NULL DROP LOGIN {USER}")
-        run(f"CREATE LOGIN {USER} WITH PASSWORD = '{password}'")
-        run(f"CREATE USER {USER} FOR LOGIN {USER} WITH DEFAULT_SCHEMA = dbo")
-        run(f"GRANT SELECT, UPDATE ON {table} TO {USER}")
-        run(f"GRANT VIEW DEFINITION TO {USER}")
+        run(f"IF USER_ID('{user}') IS NOT NULL DROP USER {user}")
+        run(f"IF SUSER_ID('{user}') IS NOT NULL DROP LOGIN {user}")
+        run(f"CREATE LOGIN {user} WITH PASSWORD = '{password}'")
+        run(f"CREATE USER {user} FOR LOGIN {user} WITH DEFAULT_SCHEMA = dbo")
+        run(f"GRANT SELECT, UPDATE ON {table} TO {user}")
+        run(f"GRANT VIEW DEFINITION TO {user}")
         db.adapter.conn.autocommit(False)
-        name = USER
+        name = user
     else:
         with oracle_sys(db) as sys_adapter:
-            if sys_adapter.query("SELECT COUNT(*) FROM all_users WHERE username = 'DBM_T_LOW'")[0][0]:
-                sys_adapter.execute("DROP USER dbm_t_low CASCADE")
-            sys_adapter.execute(f'CREATE USER dbm_t_low IDENTIFIED BY "{password}"')
-            sys_adapter.execute("GRANT CREATE SESSION, SELECT_CATALOG_ROLE TO dbm_t_low")
-        run(f"GRANT SELECT, UPDATE ON {table} TO dbm_t_low")
-        name = "dbm_t_low"
+            if sys_adapter.query(f"SELECT COUNT(*) FROM all_users WHERE username = '{user.upper()}'")[0][0]:
+                sys_adapter.execute(f"DROP USER {user} CASCADE")
+            sys_adapter.execute(f'CREATE USER {user} IDENTIFIED BY "{password}"')
+            sys_adapter.execute(f"GRANT CREATE SESSION, SELECT_CATALOG_ROLE TO {user}")
+        run(f"GRANT SELECT, UPDATE ON {table} TO {user}")
+        name = user
     db.adapter.commit()
     return ConnectionConfig(db.engine, db.config.host, db.config.port, db.config.database, name, password)
 
