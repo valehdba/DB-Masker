@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QStackedLayout, QVBoxLay
 from dbmasker.engine import history
 from dbmasker.gui.common import AppState, Page
 from dbmasker.gui.components.basics import EmptyState, KpiCard, Panel, button, scrolled
+from dbmasker.gui.components.brand import BrandLogo
 from dbmasker.gui.components.charts import BarChart, LineChart, ShareChart
 from dbmasker.gui.components.grid import DataGrid
 from dbmasker.gui.design.tokens import SPACE, tone_of
@@ -45,6 +46,8 @@ class DashboardPage(Page):
             (tr("Open plan"), "plans", "clipboard-list", ""), (tr("Validate"), "validation", "shield-check", ""),
         ):
             self.actions.addWidget(button(text, lambda p=page: go(p), style, icon=icon))
+        self.actions.addSpacing(SPACE)
+        self.actions.addWidget(BrandLogo())
 
         body = QWidget()
         layout = QVBoxLayout(body)
