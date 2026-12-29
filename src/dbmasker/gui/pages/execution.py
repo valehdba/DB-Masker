@@ -6,7 +6,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDialogButtonBox,
-    QFormLayout,
     QGridLayout,
     QHBoxLayout,
     QLineEdit,
@@ -21,7 +20,7 @@ from dbmasker.engine.preflight import Issue
 from dbmasker.engine.runner import JobResult
 from dbmasker.engine.validation import Validation
 from dbmasker.gui.common import AppState, Page
-from dbmasker.gui.components.basics import Badge, Panel, button, label, scrolled, splitter
+from dbmasker.gui.components.basics import Badge, Panel, button, form_layout, label, scrolled, splitter
 from dbmasker.gui.components.charts import LineChart
 from dbmasker.gui.components.grid import DataGrid, framed
 from dbmasker.gui.components.options import OptionsPanel, blockers
@@ -44,7 +43,7 @@ class ConfirmDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(label(tr("The original values cannot be recovered with this application."), "section",
                                wrap=True))
-        form = QFormLayout()
+        form = form_layout()
         for title, value in facts:
             form.addRow(label(title, "muted"), label(value, wrap=True, selectable=True))
         layout.addLayout(form)
@@ -143,7 +142,7 @@ class ExecutionPage(Page):
                 tone=lambda r: {"preview": "ok", "waiting": "idle"}.get(r.status) or tone_of(r.status)),
             Col(tr("Progress"), self._share, 130, lambda r: "" if self._share(r) is None else f"{self._share(r):.0%}",
                 bar=self._share),
-            Col(tr("Rows"), lambda r: r.done, 110, number=True), Col(tr("Rows/s"), lambda r: round(r.speed), 90, number=True),
+            Col(tr("Rows"), lambda r: r.done, 110, number=True), Col(tr("Rows/s"), lambda r: round(r.speed) or None, 90, number=True),
             Col(tr("Duration"), lambda r: r.seconds, 90, lambda r: duration(r.seconds) if r.began else "", number=True),
             Col(tr("Remaining (estimate)"), lambda r: r.remaining, 120, lambda r: duration(r.remaining), number=True),
             Col(tr("Retries"), lambda r: r.retries, 70, number=True), Col(tr("Checkpoint"), lambda r: r.checkpoint, 100),
@@ -169,7 +168,7 @@ class ExecutionPage(Page):
             charts.addLayout(holder)
         main.body.addLayout(charts)
         self.side = Panel(tr("Job options"))
-        self.layout_.addWidget(splitter(main, self.side, sizes=(860, 330), name="execution"), 1)
+        self.layout_.addWidget(splitter(main, self.side, sizes=(920, 270), name="execution"), 1)
         self.holder = scrolled(QWidget())
         self.side.body.addWidget(self.holder, 1)
         for signal in (state.validation_changed, state.plan_changed, state.connection_changed, state.busy_changed):

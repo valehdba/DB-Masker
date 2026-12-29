@@ -146,7 +146,8 @@ class DataGrid(QWidget):
                  empty: tuple[str, str, str] | None = None) -> None:
         super().__init__()
         self.name = name
-        self.model = RecordModel(columns, checkable)
+        ticks = [Col("", lambda r: id(r) in self.model.checked, 36, lambda r: "")] if checkable else []
+        self.model = RecordModel([*ticks, *columns], checkable)
         self.proxy = RecordProxy(self.model)
         self.view = GridView()
         self.view.setModel(self.proxy)
@@ -160,14 +161,14 @@ class DataGrid(QWidget):
         self.box.setPlaceholderText(tr("Search this table (Ctrl+F)"))
         self.box.setAccessibleName(tr("Search this table (Ctrl+F)"))
         self.box.setClearButtonEnabled(True)
-        self.box.setMinimumWidth(180)
+        self.box.setMinimumWidth(110)
         self.regex = ToolButton("regex", tr("Regular expression"), checkable=True)
         self.clear = ToolButton("funnel-x", tr("Clear filters"), self.clear_filters)
         self.choose = ToolButton("columns-3", tr("Columns"), self._choose_columns)
         self.count = label("", "small")
         self.holder = QWidget()
         self.holder.setLayout(self.bar)
-        self.bar.setContentsMargins(0, 0, 0, 0)
+        self.bar.setContentsMargins(0, 0, 6, 0)
         for widget in (self.box, self.regex, self.clear, self.choose, self.count):
             self.bar.addWidget(widget, 1 if widget is self.box else 0)
         layout.addWidget(self.holder)
@@ -187,7 +188,7 @@ class DataGrid(QWidget):
         header = self.view.horizontalHeader()
         header.setSectionsMovable(True)
         header.setSectionsClickable(True)
-        header.setSortIndicatorShown(True)
+        header.setSortIndicatorShown(False)
         header.setHighlightSections(False)
         header.setStretchLastSection(True)
         header.setMinimumSectionSize(40)
@@ -287,6 +288,7 @@ class DataGrid(QWidget):
             keys = (keys if column in old else [*keys, (column, order)])[-3:]
         else:
             keys = [(column, order)]
+        self.view.horizontalHeader().setSortIndicatorShown(True)
         self.view.horizontalHeader().setSortIndicator(keys[0][0], keys[0][1])
         self.proxy.sort_keys(keys)
 
@@ -303,6 +305,8 @@ class DataGrid(QWidget):
         menu.addAction(tr("Reset layout"), self.reset_layout)
         menu.addSeparator()
         for index, col in enumerate(self.model.columns):
+            if not col.title:
+                continue
             action = menu.addAction(col.title)
             action.setCheckable(True)
             action.setChecked(not self.view.isColumnHidden(index))

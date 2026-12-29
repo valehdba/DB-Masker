@@ -144,7 +144,7 @@ class Sidebar(QFrame):
             for item in members:
                 item.setVisible(self.collapsed or head.isChecked())
         for item, text, _ in self.buttons.values():
-            item.setText("" if self.collapsed else "  " + text)
+            item.setText("" if self.collapsed else "  " + text.replace("&", "&&"))
             item.setToolTip(text if self.collapsed else "")
             item.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly if self.collapsed
                                     else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
@@ -164,6 +164,7 @@ class SearchBox(QLineEdit):
     def __init__(self) -> None:
         super().__init__()
         self.setReadOnly(True)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def mousePressEvent(self, event) -> None:
@@ -296,6 +297,7 @@ class MainWindow(QMainWindow):
         self._connection()
         start = self.prefs.get("start_page")
         self.go(start if start in self.pages else "dashboard")
+        self.sidebar.buttons[start if start in self.pages else "dashboard"][0].setFocus()
 
     # -- construction ------------------------------------------------------------------
     def _build_pages(self) -> None:
@@ -391,6 +393,8 @@ class MainWindow(QMainWindow):
         widget = self.pages[page]
         self.stack.setCurrentWidget(widget)
         self.sidebar.select(page)
+        if self.focusWidget() in [b for b, *_ in self.sidebar.buttons.values()]:
+            self.sidebar.buttons[page][0].setFocus()
         if page in ("validation", "execution"):  # both show the same options
             areas = [self.validation_page.holder, self.execution_page.holder]
             here = areas[page == "execution"]

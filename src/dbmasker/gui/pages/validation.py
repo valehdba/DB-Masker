@@ -70,7 +70,7 @@ class ValidationPage(Page):
         side = Panel(tr("Job options"))
         self.holder = scrolled(options)
         side.body.addWidget(self.holder, 1)
-        self.layout_.addWidget(splitter(main, side, sizes=(860, 330), name="validation"), 1)
+        self.layout_.addWidget(splitter(main, side, sizes=(920, 270), name="validation"), 1)
         for signal in (state.validation_changed, state.plan_changed, state.connection_changed, state.busy_changed):
             signal.connect(lambda *_: self.refresh())
         jobs.finished.connect(self._previewed)

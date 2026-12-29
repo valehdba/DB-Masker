@@ -103,6 +103,12 @@ def build(runner, issues: list, strategies: dict) -> Validation:
         result.items.append(Item(group, issue.table if issue.table != "-" else "database",
                                  BLOCK if blocking else WARNING, issue.message, blocking))
     seen = {i.group for i in result.items}
+    if "privileges" not in seen:
+        can, cannot = runner.rights
+        result.items.append(
+            Item("privileges", "database", UNKNOWN, "this server or account cannot tell which tables may be updated")
+            if can is None else Item("privileges", "all planned tables", WARNING if cannot else PASS,
+                                     f"UPDATE is granted on {can} of {can + cannot} planned tables"))
     fine = f"{len(names)} table(s) checked"
     if runner.target is not None and "target" not in seen:
         result.items.append(Item("target", "database", PASS, f"approved as '{runner.target.alias}'"))
@@ -114,9 +120,12 @@ def build(runner, issues: list, strategies: dict) -> Validation:
                              "not measurable through a database session; this does not stop the job"))
     for group in GROUPS:
         if group not in {i.group for i in result.items}:
-            result.items.append(Item(group, "database", NOT_APPLICABLE, "this engine or version has no such feature"))
+            checked = bool(runner.capability_results)
+            result.items.append(Item(group, "database", NOT_APPLICABLE if checked else UNKNOWN,
+                                     "nothing of this kind is used here" if checked else "not checked"))
     order = list(GROUPS)
-    result.items.sort(key=lambda i: (not i.blocking, order.index(i.group), i.object))
+    rank = {BLOCK: 0, WARNING: 1, UNKNOWN: 2, PASS: 3}
+    result.items.sort(key=lambda i: (not i.blocking, rank.get(i.status, 4), order.index(i.group), i.object))
     who = runner.identity
     if who is not None:
         result.identity = {"engine": who.engine, **who.fields, **who.node, "role": who.role,

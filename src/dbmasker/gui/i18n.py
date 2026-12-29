@@ -19,6 +19,7 @@ def tr(text: str, **values: object) -> str:
 def install(language: str) -> str:
     """Load a catalog; texts without a translation stay English. Returns the language in use."""
     app = QCoreApplication.instance()
+    QLocale.setDefault(QLocale(QLocale.Language.English, QLocale.Country.UnitedStates))  # numbers as in the reports
     while _installed:
         app.removeTranslator(_installed.pop())
     if language not in LANGUAGES:

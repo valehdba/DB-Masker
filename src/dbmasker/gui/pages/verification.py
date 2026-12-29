@@ -49,7 +49,7 @@ class VerificationPage(Page):
         cards = QHBoxLayout()
         self.cards = {}
         for key, title, icon in (("scope", tr("Scope"), "scan-search"), ("pass", tr("Checks passed"), "circle-check"),
-                                 ("fail", tr("Checks failed"), "circle-x"), ("skip", tr("Not checked"), "circle-help")):
+                                 ("fail", tr("Checks failed"), "circle-x"), ("skip", tr("Notes"), "info")):
             card = self.cards[key] = KpiCard(title, icon)
             cards.addWidget(card)
         self.layout_.addLayout(cards)
@@ -115,7 +115,7 @@ class VerificationPage(Page):
         self.cards["pass"].set(f"{found['pass']:,}", "", "success")
         self.cards["fail"].set(f"{found['fail']:,}", "", "critical" if found["fail"] else "muted")
         rest = sum(found.values()) - found["pass"] - found["fail"]
-        self.cards["skip"].set(f"{rest:,}", "", "warning" if rest else "muted")
+        self.cards["skip"].set(f"{rest:,}", "", "info" if rest else "muted")
 
     def search(self) -> None:
         self.grid.focus_search()

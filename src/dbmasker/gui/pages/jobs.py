@@ -6,14 +6,14 @@ from pathlib import Path
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
-from PySide6.QtWidgets import QDialog, QFileDialog, QFormLayout, QInputDialog, QLineEdit, QMenu, QTabWidget
+from PySide6.QtWidgets import QDialog, QFileDialog, QInputDialog, QLineEdit, QMenu, QTabWidget
 
 from dbmasker import reports
 from dbmasker.appdirs import sub_dir
 from dbmasker.engine import history
 from dbmasker.engine.state import JobState
 from dbmasker.gui.common import AppState, Page, show_error, show_exception
-from dbmasker.gui.components.basics import Badge, Panel, button, label, splitter
+from dbmasker.gui.components.basics import Badge, Panel, button, form_layout, label, splitter
 from dbmasker.gui.components.grid import DataGrid, framed
 from dbmasker.gui.design.tokens import tone_of
 from dbmasker.gui.i18n import tr
@@ -57,7 +57,7 @@ class ActiveJobsPage(Page):
         self.grid = DataGrid([
             Col(tr("Job"), lambda j: j.job_id, 190),
             Col(tr("Status"), self._status, 170, lambda j: tr(self._status(j)), tone=lambda j: tone_of(self._status(j))),
-            Col(tr("Started"), lambda j: j.created, 150),
+            Col(tr("Started"), lambda j: j.created.replace("T", " "), 150),
             Col(tr("Database"), lambda j: f"{j.connection.get('host')}/{j.connection.get('database')}", 220),
             Col(tr("Target"), lambda j: j.target.get("alias", ""), 120),
             Col(tr("This database"), lambda j: tr("yes") if belongs_here(state, j) else tr("no"), 110),
@@ -188,7 +188,7 @@ class HistoryPage(Page):
         self.grid = DataGrid([
             Col(tr("Job"), lambda j: j["job_id"], 190),
             Col(tr("Status"), lambda j: j["status"], 170, lambda j: tr(j["status"]), tone=lambda j: tone_of(j["status"])),
-            Col(tr("Started"), lambda j: j["started"], 150), Col(tr("Finished"), lambda j: j["finished"], 150),
+            Col(tr("Started"), lambda j: j["started"].replace("T", " "), 150), Col(tr("Finished"), lambda j: j["finished"].replace("T", " "), 150),
             Col(tr("Database"), lambda j: j.get("source", ""), 260),
             Col(tr("Tables"), lambda j: len(j["tables"]), 80, number=True),
             Col(tr("Rows"), lambda j: sum(t["rows"] for t in j["tables"]), 110, number=True),
@@ -203,7 +203,7 @@ class HistoryPage(Page):
         self.grid.opened.connect(lambda j: j and go("verification", j["job_id"]))
         side = Panel(tr("Job details"))
         self.badge = Badge("UNKNOWN")
-        self.form = QFormLayout()
+        self.form = form_layout()
         side.body.addWidget(self.badge)
         side.body.addLayout(self.form)
         self.tabs = QTabWidget()

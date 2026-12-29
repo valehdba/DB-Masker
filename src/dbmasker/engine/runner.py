@@ -206,6 +206,7 @@ class JobRunner:
         self.accepted: list = []
         self.capability_results: list = []
         self.row_estimate = 0
+        self.rights: tuple[int | None, int] = (None, 0)
         self.db_checkpoints = False
         self.shapes: dict = {}
         self.linked = False  # linked columns are being masked: sessions must allow it
@@ -560,6 +561,11 @@ class JobRunner:
                  for p in self.plan.tables if (p.schema, p.table) in by_name]
         self.capability_results = adapter.capabilities(items)
         self.row_estimate = sum(t.row_estimate for t, _ in items)
+        try:
+            self.rights = adapter.update_rights([t for t, _ in items])
+        except Exception as exc:  # only shown: a missing privilege still fails before the first commit
+            log.info("update rights are not readable: %s", safe_error(exc))
+            adapter.rollback()
         unresolved, self.accepted = settle(self.capability_results, self.target)
         level = "error" if strict else "warning"
         found = [Issue(level, c.table or "-", f"{c.check}: {c.reason}"
@@ -727,9 +733,12 @@ class JobRunner:
             if duplicates or passing:
                 what = (f"{duplicates} masked keys would be equal" if duplicates
                         else f"{passing} new keys already belong to other rows")
+                kinds = {c.kind for n in check.key.columns if (c := table.column(n)) is not None}
+                remedy = ("Use Keyed hash or Fake email" if kinds == {"string"} else
+                          "Numbers have no room for other values here: exclude an internal key with a reason")
                 errors.append(Issue("error", plan.full_name, (
                     f"unique index {check.key.name} ({', '.join(check.key.columns)}): {what}, violating the unique "
-                    "constraint. Use Keyed hash or Fake email")))
+                    f"constraint. {remedy}"), group="unique"))
         return sums.to_dict(stable), errors
 
     def _sample_originals(self, by_name: dict, strategies: dict[str, Strategy]) -> None:

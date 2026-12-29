@@ -6,6 +6,8 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
+    QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -35,7 +37,8 @@ def label(text: str = "", name: str = "", wrap: bool = False, selectable: bool =
 
 
 def button(text: str, slot: Callable | None = None, style: str = "", tip: str = "", icon: str = "") -> QPushButton:
-    widget = QPushButton(text)
+    widget = QPushButton(f" {text}" if icon else text)
+    widget.setAccessibleName(text)
     if slot is not None:
         widget.clicked.connect(lambda _=False: slot())
     widget.setObjectName(style)
@@ -48,6 +51,17 @@ def button(text: str, slot: Callable | None = None, style: str = "", tip: str = 
         theme.changed.connect(paint, Qt.ConnectionType.AutoConnection)
         widget.setIconSize(QSize(16, 16))
     return widget
+
+
+def form_layout(stacked: bool = False) -> QFormLayout:
+    """``stacked`` puts the labels above their fields, for narrow panes."""
+    form = QFormLayout()
+    form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+    form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    form.setVerticalSpacing(SPACE - 2 if stacked else SPACE)
+    if stacked:
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+    return form
 
 
 class ToolButton(QToolButton):
@@ -232,16 +246,36 @@ def splitter(*widgets: QWidget, sizes: tuple[int, ...] = (), vertical: bool = Fa
     return pane
 
 
+class ColumnArea(QScrollArea):
+    """Scrolls up and down only: it is never narrower than its content."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+    def minimumSizeHint(self) -> QSize:
+        inner = self.widget().minimumSizeHint().width() if self.widget() else 0
+        return QSize(inner + self.verticalScrollBar().sizeHint().width() + 2, 60)
+
+
 def scrolled(content: QWidget | QLayout) -> QScrollArea:
     """Small screens scroll instead of cutting controls off."""
-    area = QScrollArea()
-    area.setWidgetResizable(True)
+    area = ColumnArea()
     if isinstance(content, QLayout):
         holder = QWidget()
         holder.setLayout(content)
         content = holder
+    for combo in content.findChildren(QComboBox):  # a long entry must not widen the pane
+        narrow(combo)
     area.setWidget(content)
     return area
+
+
+def narrow(combo: QComboBox) -> QComboBox:
+    combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(10)
+    return combo
 
 
 def clear_layout(layout: QLayout) -> None:

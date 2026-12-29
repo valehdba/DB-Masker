@@ -27,6 +27,7 @@ from dbmasker.gui.models.records import Col
 from dbmasker.gui.pages.preview import PREVIEW_LIMIT, TablePreviewDialog
 from dbmasker.masking.methods import suggest_rule
 from dbmasker.models import MaskRule, Table
+from dbmasker.reports import category_label
 
 ICONS = {"schema": "folder-tree", "group": "layers", "table": "table", "view": "eye", "column": "columns-3"}
 
@@ -154,7 +155,7 @@ class ExplorerPage(Page):
         self.tree.setUniformRowHeights(True)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._menu)
-        self.tree.setColumnWidth(0, 260)
+        self.tree.setColumnWidth(0, 215)
         self.tree.selectionModel().currentChanged.connect(lambda i, _: self._show(i))
         self.schema.currentIndexChanged.connect(lambda _: self._build())
         left.body.addWidget(self.tree, 1)
@@ -294,7 +295,7 @@ class ExplorerPage(Page):
         self.columns.set_records([{
             "name": c.name, "type": c.data_type, "comment": c.comment, "null": tr("yes") if c.nullable else tr("no"),
             "keys": " ".join(m for m, on in (("PK", c.name in primary), ("FK", c.name in foreign)) if on),
-            "finding": findings[c.name].category if c.name in findings else "",
+            "finding": category_label(findings[c.name].category) if c.name in findings else "",
             "tone": {"critical": "critical", "high": "high", "normal": "medium"}.get(
                 findings[c.name].sensitivity, "low") if c.name in findings else "idle",
             "scan": states.get(c.name, "")} for c in table.columns])

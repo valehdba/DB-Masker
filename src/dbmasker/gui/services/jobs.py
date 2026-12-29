@@ -168,7 +168,7 @@ class JobController(QObject):
         self.message = ""
         self.stopping = False
         self.dry_run = True
-        self.began = 0.0
+        self.began = self.took = 0.0
         self.speeds: deque[float] = deque(maxlen=300)
         self.batches: deque[float] = deque(maxlen=300)
         self._last = (0.0, 0)
@@ -198,7 +198,7 @@ class JobController(QObject):
         return {"rows": done, "total": total, "speed": speed,
                 "tables": len(states), "finished": sum(s in ("done", "preview") for s in states),
                 "failed": states.count("failed"), "retries": sum(r.retries for r in self.rows.values()),
-                "elapsed": (time.monotonic() - self.began) if self.running else self.state.last_duration,
+                "elapsed": (time.monotonic() - self.began) if self.running else self.took,
                 "remaining": (total - done) / speed if speed and total > done else None}
 
     # -- actions -----------------------------------------------------------------------
@@ -322,6 +322,7 @@ class JobController(QObject):
 
     def _stopped(self) -> None:
         self._clock.stop()
+        self.took = time.monotonic() - self.began
         self.state.active_job = ""
         self.state.speed_changed.emit({})
         self.changed.emit()

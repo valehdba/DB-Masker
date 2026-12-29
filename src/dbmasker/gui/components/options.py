@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QLineEdit, QSpinBox, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QLineEdit, QSpinBox, QWidget
 
+from dbmasker.gui.components.basics import form_layout
 from dbmasker.gui.i18n import tr
 from dbmasker.gui.pages.policies import known_profiles
 from dbmasker.gui.services.preferences import preferences
@@ -30,8 +31,9 @@ class OptionsPanel(QWidget):
         super().__init__()
         self.state = state
         prefs = preferences()
-        form = QFormLayout(self)
+        form = form_layout(stacked=True)
         form.setContentsMargins(0, 0, 0, 0)
+        self.setLayout(form)
         self.workers = _spin(1, 16, prefs.get("workers"))
         self.workers.setToolTip(tr("Database sessions used at the same time"))
         self.batch = _spin(100, 100_000, prefs.get("batch_size"), 500)

@@ -6,11 +6,11 @@ import platform
 from importlib import metadata
 
 import PySide6
-from PySide6.QtWidgets import QFormLayout, QHBoxLayout, QLabel, QPlainTextEdit, QTabWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPlainTextEdit, QTabWidget
 
 from dbmasker import __version__
 from dbmasker.gui.common import AppState, Page
-from dbmasker.gui.components.basics import Panel, label
+from dbmasker.gui.components.basics import Panel, form_layout, label
 from dbmasker.gui.design.icons import FOLDER, app_icon
 from dbmasker.gui.i18n import tr
 
@@ -31,7 +31,7 @@ class AboutPage(Page):
                                       "isolated copies."), "muted", wrap=True))
         tabs = QTabWidget()
         parts = Panel()
-        form = QFormLayout()
+        form = form_layout()
         form.addRow("Python", label(platform.python_version()))
         form.addRow("Qt / PySide6", label(PySide6.__version__))
         for name in PACKAGES:

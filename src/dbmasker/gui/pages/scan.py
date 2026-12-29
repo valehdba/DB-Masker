@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QFileDialog,
-    QFormLayout,
+    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QListWidget,
@@ -26,7 +26,16 @@ from dbmasker.detect.coverage import assess
 from dbmasker.detect.rules import BY_ID
 from dbmasker.engine.approval import plan_from_scan
 from dbmasker.gui.common import AppState, Page, show_error, show_exception
-from dbmasker.gui.components.basics import Badge, Panel, ToolButton, button, label, scrolled, splitter
+from dbmasker.gui.components.basics import (
+    Badge,
+    Panel,
+    ToolButton,
+    button,
+    form_layout,
+    label,
+    scrolled,
+    splitter,
+)
 from dbmasker.gui.components.charts import ShareChart
 from dbmasker.gui.components.grid import DataGrid, framed
 from dbmasker.gui.components.rule_dialog import RuleDialog
@@ -74,7 +83,7 @@ class ScanPage(Page):
             self.actions.addWidget(widget)
 
         setup = Panel(tr("Scope"))
-        form = QFormLayout()
+        form = form_layout(stacked=True)
         self.mode = QComboBox()
         for key, (title, help_, *_) in SCAN_MODES.items():
             self.mode.addItem(tr(title), key)
@@ -87,7 +96,7 @@ class ScanPage(Page):
         self.sample.setGroupSeparatorShown(True)
         self.profile = QComboBox()
         self.profile.addItem(tr("General"), "")
-        self.profile.addItem(tr("Telecom and Azerbaijan"), "az-telecom")
+        self.profile.addItem(tr("Telecom and Azerbaijan"), "az_telecom")
         self.profile.setCurrentIndex(max(0, self.profile.findData(prefs.get("profile"))))
         self.confidence = QComboBox()
         for name in CONFIDENCE:
@@ -97,19 +106,16 @@ class ScanPage(Page):
         self.confidence.currentIndexChanged.connect(lambda _: self.refresh())
         self.schemas = QListWidget()
         self.schemas.setMinimumHeight(90)
+        self.schemas.setMaximumHeight(130)
         self.schemas.setToolTip(tr("Nothing ticked: every schema this account can see"))
         self.kinds: dict[str, QCheckBox] = {}
         kinds = QWidget()
-        box = QFormLayout(kinds)
+        box = QGridLayout(kinds)
         box.setContentsMargins(0, 0, 0, 0)
-        for (first, a), (second, b) in zip(KINDS[::2], [*KINDS[1::2], ("", "")], strict=True):
-            row = QHBoxLayout()
-            for key, title in ((first, a), (second, b)):
-                if key:
-                    check = self.kinds[key] = QCheckBox(tr(title))
-                    check.setChecked(True)
-                    row.addWidget(check, 1)
-            box.addRow(row)
+        for number, (key, title) in enumerate(KINDS):
+            check = self.kinds[key] = QCheckBox(tr(title))
+            check.setChecked(True)
+            box.addWidget(check, number // 2, number % 2)
         self.scope = label("", "small", wrap=True)
         self.unscope = button(tr("Scan whole schemas again"), lambda: self.set_tables([]))
         for title, widget in ((tr("Mode"), self.mode), ("", self.mode_help), (tr("Rows per table"), self.sample),
@@ -129,21 +135,22 @@ class ScanPage(Page):
         self.risk.setMaximumHeight(62)
 
         columns = [
-            Col(tr("Database"), lambda f: self._database(), 130, hidden=True),
-            Col(tr("Schema"), lambda f: f.schema, 120), Col(tr("Table"), lambda f: f.table, 150),
-            Col(tr("Column"), lambda f: f.column, 150), Col(tr("Type"), lambda f: f.data_type, 110),
-            Col(tr("Rows (estimate)"), lambda f: f.row_estimate, 110, number=True),
-            Col(tr("Category"), lambda f: category_label(f.category), 170),
-            Col(tr("Confidence"), lambda f: f.score, 130, lambda f: f"{f.score:.0%}", bar=lambda f: f.score),
-            Col(tr("Risk"), lambda f: RISK_ORDER.get(f.sensitivity, 9), 110,
+            Col(tr("Schema"), lambda f: f.schema, 80), Col(tr("Table"), lambda f: f.table, 105),
+            Col(tr("Column"), lambda f: f.column, 115),
+            Col(tr("Risk"), lambda f: RISK_ORDER.get(f.sensitivity, 9), 95,
                 lambda f: tr(RISK.get(f.sensitivity, "UNKNOWN")),
                 tone=lambda f: tone_of(RISK.get(f.sensitivity, "UNKNOWN"))),
-            Col(tr("Evidence"), lambda f: f.evidence, 220),
+            Col(tr("Category"), lambda f: category_label(f.category), 150),
+            Col(tr("Confidence"), lambda f: f.score, 110, lambda f: f"{f.score:.0%}", bar=lambda f: f.score),
+            Col(tr("Review"), self._review, 95, lambda f: tr(self._review(f)),
+                tone=lambda f: REVIEW_TONES[self._review(f)]),
             Col(tr("Method"), lambda f: METHODS[f.method].label if f.method in METHODS else f.method, 170),
+            Col(tr("Type"), lambda f: f.data_type, 130),
+            Col(tr("Rows (estimate)"), lambda f: f.row_estimate, 120, number=True),
+            Col(tr("Evidence"), lambda f: f.evidence, 240),
             Col(tr("Scan status"), lambda f: self._coverage.get((f.schema, f.table, f.column), ""), 120,
                 lambda f: tr(self._coverage.get((f.schema, f.table, f.column), "")), hidden=True),
-            Col(tr("Review"), self._review, 110, lambda f: tr(self._review(f)),
-                tone=lambda f: REVIEW_TONES[self._review(f)]),
+            Col(tr("Database"), lambda f: self._database(), 130, hidden=True),
         ]
         self.grid = DataGrid(columns, "findings", checkable=True, empty=(
             "scan-search", tr("No findings"), tr("Start a scan. An empty result after a complete scan is a sampled "
@@ -183,7 +190,7 @@ class ScanPage(Page):
         foot.addWidget(self.plan_button)
         middle.body.addLayout(foot)
         self.details = FindingPanel(self)
-        self.layout_.addWidget(splitter(scrolled(setup), middle, self.details, sizes=(270, 720, 290), name="scan"), 1)
+        self.layout_.addWidget(splitter(scrolled(setup), middle, self.details, sizes=(285, 675, 240), name="scan"), 1)
         self.scans.changed.connect(self._running)
         state.scan_changed.connect(self.refresh)
         state.plan_changed.connect(self._plan_changed)
@@ -428,7 +435,7 @@ class FindingPanel(Panel):
         self.page, self.finding = page, None
         self.name = label(tr("Select a finding"), "section", wrap=True, selectable=True)
         self.risk = Badge("UNKNOWN")
-        self.form = QFormLayout()
+        self.form = form_layout(stacked=True)
         self.values = {}
         for key, title in (("category", tr("Category")), ("confidence", tr("Confidence")), ("evidence", tr("Evidence")),
                            ("type", tr("Type")), ("rows", tr("Rows (estimate)")), ("coverage", tr("Scan status")),
@@ -454,7 +461,7 @@ class FindingPanel(Panel):
         self.show_finding(None)
 
     def sizeHint(self) -> QSize:
-        return QSize(290, 500)
+        return QSize(240, 500)
 
     def show_finding(self, f: Finding | None) -> None:
         self.finding = f

@@ -60,12 +60,16 @@ def _save(kind: str, name: str, data: dict) -> None:
 
 
 def record_job(result, source: str) -> None:
+    log.info("job %s on %s: %s%s, %d row(s)", result.job_id, source, job_status(result),
+             " (dry run)" if result.dry_run else "", sum(t.rows for t in result.tables))
     if not result.dry_run:
         _save("job", result.job_id, job_data(result, source))
 
 
 def record_scan(result, source: str, seconds: float) -> None:
-    _save("scan", f"{dt.datetime.now():%Y%m%d-%H%M%S}-{result.manifest.scan_id[:6]}", scan_data(result, source, seconds))
+    data = scan_data(result, source, seconds)
+    log.info("scan of %s: %s, %d finding(s), %.1f s", source, data["status"], len(result.findings), seconds)
+    _save("scan", f"{dt.datetime.now():%Y%m%d-%H%M%S}-{result.manifest.scan_id[:6]}", data)
 
 
 def entries(kind: str, limit: int = LIMIT) -> list[dict]:

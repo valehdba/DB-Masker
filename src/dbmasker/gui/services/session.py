@@ -86,6 +86,7 @@ class AppState(QObject):
         self.config, self.info, self.identity = config, info, identity
         self.environment, self.details = environment, dict(details or {})
         self.validation = None
+        log.info("connected to %s, environment %s", config.label(), environment)
         if changed:
             self._forget_results()
         self.connection_changed.emit()

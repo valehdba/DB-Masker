@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFileDialog,
-    QFormLayout,
     QHBoxLayout,
     QLineEdit,
     QPlainTextEdit,
@@ -26,7 +25,7 @@ from dbmasker.detect.rules import BY_ID, CATEGORIES, TELECOM
 from dbmasker.detect.scanner import analyze_column
 from dbmasker.errors import InputError, SafeError
 from dbmasker.gui.common import AppState, Page, ask, show_error, show_exception
-from dbmasker.gui.components.basics import Panel, button, label, splitter
+from dbmasker.gui.components.basics import Panel, button, form_layout, label, splitter
 from dbmasker.gui.components.grid import DataGrid
 from dbmasker.gui.design.tokens import tone_of
 from dbmasker.gui.i18n import tr
@@ -43,7 +42,7 @@ class CustomRuleDialog(QDialog):
         self.setMinimumWidth(520)
         self.rule = rule
         layout = QVBoxLayout(self)
-        form = QFormLayout()
+        form = form_layout()
         self.id, self.label = QLineEdit(rule.id), QLineEdit(rule.label)
         self.id.setReadOnly(not new)
         self.names = QLineEdit(", ".join(rule.names))
@@ -128,13 +127,13 @@ class RulesPage(Page):
         ], "rules")
         self.grid.opened.connect(lambda _: self.edit())
         tester = Panel(tr("Test"), tr("Enter a column name and made-up values. Nothing is stored."))
-        form = QFormLayout()
+        form = form_layout()
         self.column = QLineEdit("loyalty_no")
         self.kind = QComboBox()
         self.kind.addItems(custom.KINDS)
         self.profile = QComboBox()
         self.profile.addItem(tr("General"), "")
-        self.profile.addItem(tr("Telecom and Azerbaijan"), "az-telecom")
+        self.profile.addItem(tr("Telecom and Azerbaijan"), "az_telecom")
         self.values = QPlainTextEdit()
         self.values.setPlaceholderText("+994501234567\n0551112233")
         for title, widget in ((tr("Column name"), self.column), (tr("Type"), self.kind), (tr("Profile"), self.profile),

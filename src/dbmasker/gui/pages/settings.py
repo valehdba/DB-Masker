@@ -19,7 +19,7 @@ from dbmasker import secretstore
 from dbmasker.appdirs import data_dir
 from dbmasker.engine.targets import targets_path
 from dbmasker.gui.common import AppState, Page
-from dbmasker.gui.components.basics import Badge, Panel, button, label, scrolled, splitter
+from dbmasker.gui.components.basics import Badge, Panel, button, form_layout, label, scrolled, splitter
 from dbmasker.gui.design.tokens import ACCENTS
 from dbmasker.gui.i18n import LANGUAGES, tr
 from dbmasker.gui.services.jobs import SCAN_MODES
@@ -45,7 +45,7 @@ class SettingsPage(Page):
             ("compact", tr("Compact tables"), None), ("font_size", tr("Font size"), (11, 18, " px"))])
         self._section(tr("Discovery"), [
             ("scan_mode", tr("Mode"), modes), ("sample", tr("Rows per table"), (20, 100_000, "")),
-            ("profile", tr("Profile"), [("", tr("General")), ("az-telecom", tr("Telecom and Azerbaijan"))]),
+            ("profile", tr("Profile"), [("", tr("General")), ("az_telecom", tr("Telecom and Azerbaijan"))]),
             ("min_confidence", tr("Confidence from"), [(k, tr(k)) for k in ("Low", "Medium", "High")])],
             tr("Used when the application starts."))
         self._section(tr("Execution"), [
@@ -76,7 +76,8 @@ class SettingsPage(Page):
     def _section(self, title: str, fields: list, hint: str = "") -> QFormLayout:
         panel = Panel(title, hint)
         holder = QWidget()
-        form = QFormLayout(holder)
+        form = form_layout()
+        holder.setLayout(form)
         for key, text, kind in fields:
             form.addRow("" if kind is None else text, self._field(key, text, kind))
         panel.body.addWidget(scrolled(holder), 1)

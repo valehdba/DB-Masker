@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFileDialog,
-    QFormLayout,
     QGridLayout,
     QHBoxLayout,
     QInputDialog,
@@ -33,7 +32,17 @@ from dbmasker.db.diagnose import Diagnosis, Step, diagnose
 from dbmasker.engine import targets
 from dbmasker.errors import SafeError
 from dbmasker.gui.common import AppState, Page, ask, show_exception
-from dbmasker.gui.components.basics import Badge, Card, Panel, ToolButton, button, label, scrolled, splitter
+from dbmasker.gui.components.basics import (
+    Badge,
+    Card,
+    Panel,
+    ToolButton,
+    button,
+    form_layout,
+    label,
+    scrolled,
+    splitter,
+)
 from dbmasker.gui.components.grid import DataGrid
 from dbmasker.gui.design import icons
 from dbmasker.gui.design.tokens import SPACE, tone_of
@@ -58,7 +67,7 @@ class ApprovalDialog(QDialog):
         self.setMinimumWidth(600)
         layout = QVBoxLayout(self)
         layout.addWidget(label(tr("What the server reports about itself"), "section"))
-        who = QFormLayout()
+        who = form_layout()
         for key, value in {**identity.fields, **identity.node, "role": identity.role,
                            "fingerprint": identity.fingerprint()[:24]}.items():
             who.addRow(label(str(key), "muted"), label(str(value), wrap=True, selectable=True))
@@ -69,7 +78,7 @@ class ApprovalDialog(QDialog):
         self.production = QRadioButton(tr("Production: it must never be masked"))
         layout.addWidget(self.copy)
         layout.addWidget(self.production)
-        self.form = QFormLayout()
+        self.form = form_layout()
         self.alias = QLineEdit()
         self.by = QLineEdit(getpass.getuser())
         self.stage = QComboBox()
@@ -183,8 +192,7 @@ class ConnectionsPage(Page):
             card.clicked.connect(lambda e=engine: self.set_engine(e))
             cards.addWidget(card, index // 2, index % 2)
         middle.body.addLayout(cards)
-        self.form = QFormLayout()
-        self.form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        self.form = form_layout()
         self.host, self.database, self.sid = QLineEdit("localhost"), QLineEdit(), QLineEdit()
         self.port, self.timeout = QSpinBox(), QSpinBox()
         self.port.setRange(1, 65535)

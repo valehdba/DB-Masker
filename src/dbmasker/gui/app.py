@@ -7,6 +7,7 @@ import sys
 
 from PySide6.QtWidgets import QApplication
 
+from dbmasker import __version__
 from dbmasker.errors import safe_error
 from dbmasker.gui.common import show_error
 from dbmasker.gui.design.icons import app_icon
@@ -27,6 +28,7 @@ def main() -> int:
     app.setOrganizationName("IKTEX")
     app.setWindowIcon(app_icon())
     install(preferences().get("language"))
+    logging.getLogger("dbmasker").info("DB Masker %s started", __version__)
     window = MainWindow()
     app.setProperty("main_window", window)
 

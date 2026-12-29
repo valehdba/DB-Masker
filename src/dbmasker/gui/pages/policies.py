@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFileDialog,
-    QFormLayout,
     QLineEdit,
     QSpinBox,
     QTabWidget,
@@ -25,7 +24,7 @@ from dbmasker.appdirs import sub_dir
 from dbmasker.engine import mapping, targets
 from dbmasker.errors import SafeError
 from dbmasker.gui.common import AppState, Page, ask, show_exception
-from dbmasker.gui.components.basics import Panel, button, label
+from dbmasker.gui.components.basics import Panel, button, form_layout, label
 from dbmasker.gui.components.grid import DataGrid
 from dbmasker.gui.design.tokens import tone_of
 from dbmasker.gui.i18n import tr
@@ -68,7 +67,7 @@ class ProfileDialog(QDialog):
         layout.addWidget(label(tr("The methods of the plan in use become the policy. A profile never changes: a new "
                                   "version is a new file. Everyone who holds the key can link pseudonyms."), "hint",
                                wrap=True))
-        form = QFormLayout()
+        form = form_layout()
         self.name, self.scope, self.version = QLineEdit(), QLineEdit(), QSpinBox()
         self.version.setRange(1, 9999)
         self.scope.setPlaceholderText(tr("for example the refresh or the tenant"))
@@ -113,7 +112,7 @@ class PoliciesPage(Page):
             Col(tr("Alias"), lambda t: t.alias, 150), Col(tr("Engine"), lambda t: t.engine, 100),
             Col(tr("Environment"), lambda t: self._stage(t), 140, lambda t: tr(self._stage(t)),
                 tone=lambda t: tone_of(self._stage(t))),
-            Col(tr("Approved by"), lambda t: t.approved_by, 130), Col(tr("Approved"), lambda t: t.approved_at, 150),
+            Col(tr("Approved by"), lambda t: t.approved_by, 130), Col(tr("Approved"), lambda t: t.approved_at.replace("T", " "), 150),
             Col(tr("Valid until"), lambda t: t.expires, 110), Col(tr("Servers"), lambda t: len(t.nodes), 80, number=True),
             Col(tr("Isolation confirmed by"), lambda t: t.isolation, 170),
             Col(tr("Accepted checks"), lambda t: ", ".join(f"{k}: {v}" for k, v in t.acknowledged.items()), 260),

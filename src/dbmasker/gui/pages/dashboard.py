@@ -33,7 +33,7 @@ def activity() -> list[dict]:
               "status": j["status"], "what": tr("{n} rows in {t} tables", n=f"{sum(t['rows'] for t in j['tables']):,}",
                                                 t=len(j["tables"])), "page": "history"}
              for j in history.entries("job", 40)]
-    return sorted(rows, key=lambda r: r["when"], reverse=True)
+    return sorted(rows, key=lambda r: r["when"].replace("T", " "), reverse=True)
 
 
 class DashboardPage(Page):
@@ -89,7 +89,7 @@ class DashboardPage(Page):
         bottom.setSpacing(SPACE + 4)
         recent = Panel(tr("Recent activity"))
         self.recent = DataGrid([
-            Col(tr("Type"), lambda r: r["kind"], 110), Col(tr("Started"), lambda r: r["when"], 150),
+            Col(tr("Type"), lambda r: r["kind"], 110), Col(tr("Started"), lambda r: r["when"].replace("T", " "), 150),
             Col(tr("Status"), lambda r: r["status"], 160, lambda r: tr(r["status"]), tone=lambda r: tone_of(r["status"])),
             Col(tr("Result"), lambda r: r["what"], 210), Col(tr("Database"), lambda r: r["source"], 260),
         ], "recent", searchable=False, empty=("history", tr("Nothing recorded yet"),

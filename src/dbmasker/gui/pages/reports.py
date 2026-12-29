@@ -6,12 +6,13 @@ from pathlib import Path
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QComboBox, QFileDialog, QFormLayout, QListWidget, QTextBrowser
+from PySide6.QtWidgets import QComboBox, QFileDialog, QListWidget, QTextBrowser
 
 from dbmasker import reports
 from dbmasker.engine import history
 from dbmasker.gui.common import AppState, Page, show_exception
-from dbmasker.gui.components.basics import Panel, button, label, splitter
+from dbmasker.gui.components.basics import Panel, button, form_layout, label, splitter
+from dbmasker.gui.design.tokens import theme
 from dbmasker.gui.i18n import tr
 from dbmasker.gui.services.pdf import write_pdf
 from dbmasker.gui.services.preferences import preferences
@@ -38,7 +39,7 @@ class ReportsPage(Page):
             self.list.item(self.list.count() - 1).setData(256, key)
         self.list.currentRowChanged.connect(lambda _: self._preview())
         left.body.addWidget(self.list, 1)
-        form = QFormLayout()
+        form = form_layout()
         self.scan, self.job = QComboBox(), QComboBox()
         for box in (self.scan, self.job):
             box.currentIndexChanged.connect(lambda _: self._preview())
@@ -55,6 +56,7 @@ class ReportsPage(Page):
         state.history_changed.connect(self._changed)
         self.scans, self.jobs = [], []
         self.list.setCurrentRow(0)
+        theme.changed.connect(self._preview)
 
     def _changed(self) -> None:
         if self.isVisible():
@@ -63,7 +65,7 @@ class ReportsPage(Page):
     def shown(self) -> None:
         self.scans, self.jobs = history.entries("scan", 50), history.entries("job", 50)
         for box, entries, text in (
-            (self.scan, self.scans, lambda s: f"{s['started']}  {s['source']}  ({tr(s['status'])})"),
+            (self.scan, self.scans, lambda s: f"{s['started'].replace('T', ' ')}  {s['source']}  ({tr(s['status'])})"),
             (self.job, self.jobs, lambda j: f"{j['job_id']}  ({tr(j['status'])})"),
         ):
             index = max(0, box.currentIndex())
@@ -97,7 +99,8 @@ class ReportsPage(Page):
         cut = any(len(s.rows) > PREVIEW_ROWS for s in found.sections)
         for s in found.sections:
             s.rows = s.rows[:PREVIEW_ROWS]
-        self.view.setHtml(reports.to_html(found).replace("color:#0F172A", "").replace("th{background:#F1F5F9}", ""))
+        self.view.setHtml(reports.to_html(found).replace("color:#0F172A", "").replace(
+            "th{background:#F1F5F9}", "").replace('border="1"', f'border="1" bordercolor="{theme.colors.border}"'))
         self.note.setText(tr("The preview shows the first {n} rows of each table.", n=PREVIEW_ROWS) if cut else "")
 
     def export(self) -> None:

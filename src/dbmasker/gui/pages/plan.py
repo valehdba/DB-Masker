@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFileDialog,
-    QFormLayout,
     QInputDialog,
     QLineEdit,
     QListWidget,
@@ -29,7 +28,16 @@ from dbmasker.appdirs import sub_dir
 from dbmasker.engine import approval
 from dbmasker.errors import SafeError
 from dbmasker.gui.common import AppState, Page, ask, show_error, show_exception
-from dbmasker.gui.components.basics import Badge, Panel, ToolButton, button, label, scrolled, splitter
+from dbmasker.gui.components.basics import (
+    Badge,
+    Panel,
+    ToolButton,
+    button,
+    form_layout,
+    label,
+    scrolled,
+    splitter,
+)
 from dbmasker.gui.components.grid import DataGrid
 from dbmasker.gui.components.rule_dialog import RuleDialog, RuleEditor
 from dbmasker.gui.design.tokens import tone_of
@@ -127,10 +135,10 @@ class PlanPage(Page):
 
         middle = Panel()
         self.grid = DataGrid([
-            Col(tr("Schema"), lambda r: r["s"], 110), Col(tr("Table"), lambda r: r["t"], 150),
-            Col(tr("Column"), lambda r: r["r"].column, 150), Col(tr("Type"), lambda r: r["type"], 110),
+            Col(tr("Schema"), lambda r: r["s"], 80), Col(tr("Table"), lambda r: r["t"], 105),
+            Col(tr("Column"), lambda r: r["r"].column, 115), Col(tr("Method"), lambda r: r["method"], 175),
             Col(tr("Category"), lambda r: category_label(r["r"].category), 160),
-            Col(tr("Method"), lambda r: r["method"], 190),
+            Col(tr("Type"), lambda r: r["type"], 130),
             Col(tr("Mapping domain"), lambda r: r["r"].params.get("group") or r["r"].category, 130),
             Col(tr("Parameters"), lambda r: r["params"], 200),
             Col(tr("State"), lambda r: r["state"], 110, lambda r: tr(r["state"]), tone=lambda r: tone_of(r["state"])),
@@ -163,7 +171,7 @@ class PlanPage(Page):
         for key, title in (("selection", tr("the selected columns")), ("category", tr("all columns of this category")),
                            ("schema", tr("all matching columns of this schema"))):
             self.whole.addItem(title, key)
-        form = QFormLayout()
+        form = form_layout()
         form.addRow(tr("Apply to"), self.whole)
         self.apply_button = button(tr("Apply"), self.apply, "primary")
         self.reset_button = button(tr("Reset to suggestion"), self.reset, icon="rotate-ccw")
@@ -171,13 +179,12 @@ class PlanPage(Page):
         holder = QWidget()
         inner = QVBoxLayout(holder)
         inner.setContentsMargins(0, 0, 0, 0)
-        inner.addWidget(self.editor)
-        inner.addStretch()
+        inner.addWidget(self.editor, 1)
         right.body.addWidget(scrolled(holder), 1)
         right.body.addLayout(form)
         right.body.addWidget(self.apply_button)
         right.body.addWidget(self.reset_button)
-        self.layout_.addWidget(splitter(left, middle, right, sizes=(210, 740, 310), name="plan"), 1)
+        self.layout_.addWidget(splitter(left, middle, right, sizes=(200, 780, 280), name="plan"), 1)
         for signal in (state.plan_changed, state.tables_changed, state.scan_changed, state.connection_changed):
             signal.connect(self.refresh)
         self.refresh()

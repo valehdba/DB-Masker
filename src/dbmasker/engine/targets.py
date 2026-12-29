@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import os
 import stat
 from dataclasses import asdict, dataclass, field
@@ -16,6 +17,8 @@ from pathlib import Path
 from dbmasker.appdirs import data_dir, write_json_atomic
 from dbmasker.db.checks import BLOCK, UNKNOWN, Capability, Identity
 from dbmasker.errors import TargetError
+
+log = logging.getLogger("dbmasker.targets")
 
 ENVIRONMENTS = ("isolated_clone", "disposable")
 #: What a registered database is used for. Only shown: it never makes a target maskable.
@@ -64,10 +67,12 @@ def register_production(identity: Identity, alias: str, by: str) -> Target:
     target = Target(alias, identity.engine, PRODUCTION, identity.fields, [identity.node], approved_by=by,
                     approved_at=dt.datetime.now().isoformat(timespec="seconds"), stage="PRODUCTION")
     _store([*(t for t in targets if t.alias != alias), target])
+    log.info("'%s' (%s) registered as production by %s", alias, identity.engine, by)
     return target
 
 
 def revoke(alias: str) -> None:
+    log.info("target '%s' removed from the approved databases", alias)
     _store([t for t in load_targets() if t.alias != alias])
 
 
@@ -153,6 +158,7 @@ def approve(identity: Identity, alias: str, environment: str, approved_by: str, 
                     expires, isolation, dict(acknowledged or {}), stage)
     kept = [t for t in targets if t.alias != alias]
     _store([*kept, target])
+    log.info("target '%s' (%s, %s) approved by %s", alias, identity.engine, stage, approved_by)
     return target
 
 

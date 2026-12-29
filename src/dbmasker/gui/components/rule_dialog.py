@@ -9,7 +9,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QFormLayout,
     QLineEdit,
     QPlainTextEdit,
     QSpinBox,
@@ -17,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from dbmasker.gui.components.basics import label
+from dbmasker.gui.components.basics import form_layout, label
 from dbmasker.gui.i18n import tr
 from dbmasker.masking import lists
 from dbmasker.masking.methods import METHODS
@@ -38,8 +37,9 @@ class RuleEditor(QWidget):
         super().__init__()
         self.rule = MaskRule("", "format_preserving")
         self.widgets: dict[str, QWidget] = {}
-        self.form = QFormLayout(self)
+        self.form = form_layout(stacked=True)
         self.form.setContentsMargins(0, 0, 0, 0)
+        self.setLayout(self.form)
         self.method = QComboBox()
         self.method.setAccessibleName(tr("Method"))
         self.help = label("", "hint", wrap=True)
