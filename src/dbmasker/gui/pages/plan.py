@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QSpinBox,
     QWidget,
 )
@@ -62,7 +63,11 @@ class RuleDialog(QDialog):
         current = self.rule.params if method.id == self.rule.method else {}
         for name, default in method.params.items():
             value = current.get(name, default)
-            if name == "list":
+            if name == "fields":
+                widget = QPlainTextEdit("\n".join(f"{f['path']} = {f['method']}" for f in value))
+                widget.setPlaceholderText("/customer/email = email\n/customer/@phone = phone")
+                widget.setMinimumHeight(160)
+            elif name == "list":
                 widget = QComboBox()
                 widget.addItems([*lists.user_list_names(), *lists.BUILTIN])
                 widget.setCurrentText(str(value) or widget.itemText(0))
@@ -78,10 +83,25 @@ class RuleDialog(QDialog):
             self.widgets[name] = widget
             self.form.insertRow(self.form.rowCount() - 1, name.replace("_", " "), widget)
 
+    def _fields(self, text: str) -> list[dict]:
+        """``path = method`` lines; category and parameters survive for unchanged lines."""
+        known = {f["path"]: f for f in self.rule.params.get("fields", [])}
+        fields = []
+        for line in filter(str.strip, text.splitlines()):
+            path, _, method = (part.strip() for part in line.rpartition("="))
+            if not path:  # no "=": the whole line is a path
+                path, method = method, "format_preserving"
+            old = known.get(path)
+            fields.append(old if old and old["method"] == method
+                          else {"path": path, "method": method, "params": {}, "category": ""})
+        return fields
+
     def result_rule(self) -> MaskRule:
         params = {}
         for name, widget in self.widgets.items():
-            if isinstance(widget, QComboBox):
+            if isinstance(widget, QPlainTextEdit):
+                params[name] = self._fields(widget.toPlainText())
+            elif isinstance(widget, QComboBox):
                 params[name] = widget.currentText()
             elif isinstance(widget, QCheckBox):
                 params[name] = widget.isChecked()
@@ -163,7 +183,7 @@ class PlanPage(QWidget):
             set_row(self.grid, index, [
                 schema, table, rule.column, column.data_type if column else "?",
                 method.label if method else rule.method,
-                ", ".join(f"{k}={v}" for k, v in rule.params.items()),
+                ", ".join(f"{k}={len(v) if isinstance(v, list) else v}" for k, v in rule.params.items()),
             ])
         self.grid.resizeColumnsToContents()
 

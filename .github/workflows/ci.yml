@@ -95,6 +95,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "foreign key masking failed" }
           $bad = & $psql -h 127.0.0.1 -p 55432 -U postgres -tAc "SELECT (SELECT count(*) FROM accounts WHERE owner_fin LIKE 'AZ%') + 1000000 * (1 - (SELECT count(*) FROM pg_constraint WHERE contype = 'f'))"
           if ($bad.Trim() -ne "0") { throw "foreign key check returned $bad" }
+          & $psql -h 127.0.0.1 -p 55432 -U postgres -v ON_ERROR_STOP=1 -c "CREATE SCHEMA docs; CREATE TABLE docs.d (id int PRIMARY KEY, j jsonb, x xml); INSERT INTO docs.d SELECT i, ('{""email"": ""u' || i || '@corp.az""}')::jsonb, ('<a><email>u' || i || '@corp.az</email></a>')::xml FROM generate_series(1, 2000) i"
+          .\dist\dbmasker-cli.exe scan @conn --schema docs --plan "$env:RUNNER_TEMP\docs.json"
+          .\dist\dbmasker-cli.exe run @conn "$env:RUNNER_TEMP\docs.json" --execute --confirm-database postgres
+          if ($LASTEXITCODE -ne 0) { throw "document masking failed" }
+          $left = & $psql -h 127.0.0.1 -p 55432 -U postgres -tAc "SELECT count(*) FROM docs.d WHERE j::text LIKE '%corp.az%' OR x::text LIKE '%corp.az%'"
+          if ($left.Trim() -ne "0") { throw "$left documents were not masked" }
           & "$env:PGBIN\pg_ctl.exe" -D $data -w stop
       - name: Checksums
         shell: pwsh

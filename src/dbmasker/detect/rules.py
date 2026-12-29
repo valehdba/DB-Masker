@@ -174,6 +174,11 @@ CATEGORIES: list[Category] = [
         _t("comment", "comments", "notes", "note", "description", "remarks", "message", "qeyd", "aciklama"),
         "text_scrub", "Free text often hides emails, phones and card numbers: scrub them in place.",
     ),
+    Category(
+        "document", "JSON / XML with personal data", "(?!)",  # found by content only
+        "document", "Sensitive fields inside the document: mask each one, keep the structure.",
+        kinds=("string", "json", "xml"),
+    ),
 ]
 
 BY_ID = {c.id: c for c in CATEGORIES}

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+- JSON and XML: sensitive fields are found inside documents (native and text columns) and masked
+  in place, one method per path; verification checks the values inside.
+
+### Fixed
+- Oracle `XMLTYPE` columns were treated as generated columns and never scanned.
+- Oracle: updating several large text values in one batch failed with ORA-24816.
+
 ## 1.1.0
 
 ### Added

@@ -138,6 +138,7 @@ class Finding:
     method: str
     advice: str
     row_estimate: int = 0
+    params: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

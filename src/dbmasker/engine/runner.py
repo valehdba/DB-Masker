@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import hmac
 import json
 import logging
 import secrets
@@ -21,10 +22,12 @@ from dbmasker.engine.relations import Relations, expand
 from dbmasker.engine.state import JobState, decode_key, encode_key, row_digest
 from dbmasker.engine.verify import (
     Check,
+    document_parts,
     predict_collisions,
     sample_digests,
     verify_column,
     verify_reference,
+    whole,
 )
 from dbmasker.masking.methods import Masker
 from dbmasker.models import Column, ConnectionConfig, ForeignKeyRef, JobOptions, MaskPlan, Table, TablePlan
@@ -376,9 +379,17 @@ class JobRunner:
                 self.job.samples[name] = sample_digests(
                     adapter, by_name[(plan.schema, plan.table)], [r.column for r in plan.rules],
                     [] if masked & set(key) else key, self.secret,
+                    self._parts(by_name[(plan.schema, plan.table)], plan),
                 )
                 adapter.rollback()
         self.job.save()
+
+    def _parts(self, table: Table, plan: TablePlan) -> dict:
+        """How verification splits document columns into the values they hold."""
+        return {
+            r.column: document_parts(Masker(r, self._column(table, r.column), self.secret))
+            for r in plan.rules if r.method == "document"
+        }
 
     def _verify(self, by_name: dict, result: JobResult) -> None:
         assert self.job is not None
@@ -387,11 +398,12 @@ class JobRunner:
                 for plan in self.plan.tables:
                     table = by_name[(plan.schema, plan.table)]
                     samples = self.job.samples.get(plan.full_name, {})
+                    parts = self._parts(table, plan)
                     for rule in plan.rules:
                         self.progress(TableProgress(plan.full_name, "verifying", message=rule.column))
                         result.checks.append(verify_column(
                             adapter, table, rule.column, rule.method, samples.get(rule.column, {}),
-                            self.secret, self._stop_if_cancelled,
+                            self.secret, self._stop_if_cancelled, parts.get(rule.column, whole),
                         ))
                     self.progress(TableProgress(plan.full_name, "done", table.row_estimate, table.row_estimate))
                 for record in self.job.constraints:
@@ -553,7 +565,7 @@ class JobRunner:
     def _batch_size(self, table: Table, columns: list[str]) -> int:
         """Smaller batches for unbounded text (CLOB, text, nvarchar(max)) so memory stays bounded."""
         unbounded = any(
-            c.kind == "string" and c.max_length is None for c in map(table.column, columns) if c
+            c.kind in ("string", "json", "xml") and c.max_length is None for c in map(table.column, columns) if c
         )
         return min(self.options.batch_size, 200) if unbounded else self.options.batch_size
 
@@ -591,9 +603,21 @@ class JobRunner:
         adapter.rollback()
         probe = pending["probe"]
         width = len(strategy.key_columns)
-        if probe is None or (len(rows) > probe and row_digest(rows[probe][width:]) == pending["digest"]):
+        if probe is None:
+            committed = True
+        elif len(rows) <= probe:
+            committed = False
+        elif "before" in pending:
+            committed = self._mark(rows[probe][width:]) != pending["before"]
+        else:  # job started with an older version
+            committed = row_digest(rows[probe][width:]) == pending["digest"]
+        if committed:
             checkpoint.update(last_key=pending["last_key"], rows=pending["rows"])
         return checkpoint
+
+    def _mark(self, values: tuple) -> str:
+        """Keyed, so that the job file holds nothing that can be guessed back."""
+        return hmac.new(self.secret, row_digest(values).encode(), hashlib.sha256).hexdigest()
 
     # -- strategies -------------------------------------------------------------
     def _mask_by_key(self, adapter, table, name, strategy, columns, maskers) -> int:
@@ -621,19 +645,20 @@ class JobRunner:
                 batch = adapter.fetch_batch(table, keys, columns, last_key, size)
                 if not batch:
                     break
-                updates, probe, digest = [], None, ""
+                updates, probe, before = [], None, ""
                 for index, row in enumerate(batch):
                     old = row[width:]
                     new = self._transform(maskers, old)
                     if new != old:
                         updates.append((row[:width], new))
-                        probe, digest = index, row_digest(new)
+                        if row_digest(new) != row_digest(old):
+                            probe, before = index, self._mark(old)
                 adapter.update_batch(table, keys, columns, updates)
                 last_key = batch[-1][:width]
                 done += len(batch)
                 checkpoint = {"last_key": encode_key(last_key), "rows": done, "done": False, "keys": keys}
                 pending = {"last_key": checkpoint["last_key"], "rows": done, "size": len(batch),
-                           "probe": probe, "digest": digest}
+                           "probe": probe, "before": before}
                 self._commit(adapter, name, checkpoint, pending)
                 elapsed = time.monotonic() - started
                 self.progress(TableProgress(
@@ -644,7 +669,7 @@ class JobRunner:
                     self.cancel.wait(self.options.pause_ms / 1000)
             checkpoint = {"last_key": encode_key(last_key), "rows": done, "done": True}
             self._commit(adapter, name, checkpoint, {"last_key": checkpoint["last_key"], "rows": done,
-                                                     "size": 0, "probe": None, "digest": ""})
+                                                     "size": 0, "probe": None, "before": ""})
         if temporary and adapter.has_column(table.schema, table.name, TEMP_KEY_COLUMN):
             adapter.rollback()
             adapter.drop_temp_key(table)

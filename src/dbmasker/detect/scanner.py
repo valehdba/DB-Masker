@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -11,12 +12,16 @@ from typing import Any
 from dbmasker.db.base import Adapter
 from dbmasker.detect import validators as v
 from dbmasker.detect.rules import BY_ID, CATEGORIES, Category, match_name
+from dbmasker.masking import documents
 from dbmasker.models import Column, Finding, Table
 
 log = logging.getLogger("dbmasker.scan")
 
-SCANNABLE = ("string", "int", "decimal", "date", "datetime")
+SCANNABLE = ("string", "int", "decimal", "date", "datetime", "json", "xml")
 MAX_VALUE_CHARS = 2000
+MAX_DOCUMENT_CHARS = 200_000
+MAX_PATHS = 500
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}([T ][\d:.+\-Z]+)?$")
 
 
 @dataclass
@@ -30,6 +35,57 @@ class ScanResult:
 
 def _ratio(values: Sequence[str], check: Callable[[str], bool]) -> float:
     return sum(1 for x in values if check(x)) / len(values) if values else 0.0
+
+
+def _analyze_field(path: str, values: list[tuple[str, str]]) -> dict | None:
+    """One path inside the documents, judged by its name and values like a column."""
+    name, parent = documents.leaf_name(path)
+    texts = [text for text, _ in values]
+    numeric = all(kind == "number" for _, kind in values)
+    if numeric:
+        kind = "int" if all(t.lstrip("-").isdigit() for t in texts) else "decimal"
+    else:
+        kind = "date" if all(_DATE.match(t) for t in texts) else "string"
+    found = analyze_column(Table("", parent), Column(name, kind, kind), texts)
+    if found is None:
+        return None
+    method = found.method
+    if method == "text_scrub":
+        return None  # unlisted text is scrubbed anyway
+    return {"path": path, "method": method, "category": found.category,
+            "params": dict(BY_ID[found.category].params)}
+
+
+def analyze_document(table: Table, column: Column, values: Sequence[Any]) -> tuple[bool, Finding | None]:
+    """``(column holds documents, finding)``."""
+    texts = [str(x) for x in values if x not in (None, "")]
+    texts = [t for t in texts if len(t) <= MAX_DOCUMENT_CHARS]
+    formats = [documents.detect_format(t) for t in texts]
+    parsed = [(t, f) for t, f in zip(texts, formats, strict=True) if f]
+    if not parsed or (column.kind == "string" and len(parsed) < 0.8 * len(texts)):
+        return False, None
+    paths: dict[str, list[tuple[str, str]]] = {}
+    hidden = 0  # documents with personal data in text that no field name points at
+    for text, fmt in parsed:
+        for leaf in documents.leaves(text, fmt):
+            if leaf.kind != "comment" and leaf.value and (leaf.path in paths or len(paths) < MAX_PATHS):
+                paths.setdefault(leaf.path, []).append((leaf.value, leaf.kind))
+            if v.EMAIL_RE.search(leaf.value):
+                hidden += 1
+    fields = [f for f in (_analyze_field(p, x) for p, x in sorted(paths.items())) if f]
+    if not fields and not hidden:
+        return True, None
+    category = BY_ID["document"]
+    score = 0.85 if fields else 0.6
+    shown = ", ".join(f"{f['path']} ({f['category']})" for f in fields[:12])
+    more = f" and {len(fields) - 12} more" if len(fields) > 12 else ""
+    evidence = f"{parsed[0][1].upper()} fields: {shown}{more}" if fields else "email addresses inside documents"
+    return True, Finding(
+        schema=table.schema, table=table.name, column=column.name, data_type=column.data_type,
+        category=category.id, confidence="High" if fields else "Medium", score=score, evidence=evidence,
+        method=category.method, advice=category.advice, row_estimate=table.row_estimate,
+        params={"fields": fields},
+    )
 
 
 def analyze_column(table: Table, column: Column, values: Sequence[Any]) -> Finding | None:
@@ -110,7 +166,12 @@ def scan(
                 adapter.connect()
             rows = []
         for position, column in enumerate(columns):
-            finding = analyze_column(table, column, [r[position] for r in rows])
+            values = [r[position] for r in rows]
+            is_document, finding = False, None
+            if column.kind in ("string", "json", "xml"):
+                is_document, finding = analyze_document(table, column, values)
+            if not is_document and column.kind not in ("json", "xml"):
+                finding = analyze_column(table, column, values)
             if finding:
                 result.findings.append(finding)
         result.scanned_tables += 1

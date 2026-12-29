@@ -63,6 +63,29 @@ class OracleAdapter(Adapter):
             out += f":{i}{part}"
         return out
 
+    def execute_many(self, sql: str, rows: Sequence[Sequence[Any]]) -> None:
+        if not rows:
+            return
+        # Several large values in one statement fail with ORA-24816 unless bound as LOBs.
+        large = [
+            any(isinstance(row[i], str) and len(row[i].encode("utf-8", "replace")) > 4000 for row in rows)
+            for i in range(len(rows[0]))
+        ]
+        if any(large):  # temporary LOBs, freed when the objects go out of scope
+            rows = [
+                [self.conn.createlob(oracledb.DB_TYPE_CLOB, value)
+                 if big and isinstance(value, str) and value else value
+                 for big, value in zip(large, row, strict=True)]
+                for row in rows
+            ]
+        cursor = self.conn.cursor()
+        try:
+            if any(large):
+                cursor.setinputsizes(*[oracledb.DB_TYPE_CLOB if big else None for big in large])
+            cursor.executemany(self._render(sql, True), [tuple(r) for r in rows])
+        finally:
+            cursor.close()
+
     def quote(self, identifier: str) -> str:
         if '"' in identifier or "\x00" in identifier:
             raise ValueError(f"Unsupported identifier: {identifier!r}")
@@ -164,6 +187,10 @@ class OracleAdapter(Adapter):
                 kind = "datetime"  # Oracle DATE carries a time part
             elif base_type == "TIMESTAMP":
                 kind = "datetime"
+            elif base_type == "JSON":
+                kind = "json"
+            elif base_type == "XMLTYPE":
+                kind = "xml"
             elif base_type == "RAW":
                 kind = "binary"
             else:
@@ -173,7 +200,8 @@ class OracleAdapter(Adapter):
                 byte_length=byte_length,
                 precision=int(precision) if precision is not None else None,
                 scale=int(scale) if scale is not None else None,
-                generated=virtual == "YES", int_max=int_max,
+                # the catalog calls XMLTYPE columns virtual because of how they are stored
+                generated=virtual == "YES" and kind != "xml", int_max=int_max,
             )))
         keys = self.query(
             "SELECT i.table_owner, i.table_name, i.index_name, "
@@ -224,8 +252,23 @@ class OracleAdapter(Adapter):
     def constraint_active(self, fk: ForeignKeyRef) -> bool:
         return self._constraint_flags(fk)[0] == "ENABLED"
 
+    def _read_expr(self, table: Table, column: str) -> str:
+        found = table.column(column)
+        name = self.quote(column)
+        if found is not None and found.kind == "json":
+            return f"JSON_SERIALIZE({name} RETURNING CLOB) AS {name}"
+        if found is not None and found.kind == "xml":
+            return f"XMLSERIALIZE(CONTENT {name} AS CLOB) AS {name}"
+        return name
+
+    def _value_mark(self, table: Table, column: str) -> str:
+        found = table.column(column)
+        if found is not None and found.kind == "xml":
+            return f"XMLTYPE({PH})"
+        return PH
+
     def sample_rows(self, table: Table, columns: Sequence[str], limit: int) -> list[tuple]:
-        select_list = ", ".join(self.quote(c) for c in columns)
+        select_list = self._select_list(table, columns)
         return self.query(
             f"SELECT {select_list} FROM {self.qualified(table.schema, table.name)} "
             f"FETCH FIRST {int(limit)} ROWS ONLY"
@@ -241,7 +284,7 @@ class OracleAdapter(Adapter):
     def stream_row_ids(
         self, table: Table, columns: Sequence[str], size: int
     ) -> Iterator[list[tuple[tuple, tuple]]]:
-        select_list = ", ".join(self.quote(c) for c in columns)
+        select_list = self._select_list(table, columns)
         cursor = self.conn.cursor()
         cursor.arraysize = size
         try:
@@ -262,7 +305,7 @@ class OracleAdapter(Adapter):
     def update_by_row_id(
         self, table: Table, columns: Sequence[str], rows: Sequence[tuple[tuple, tuple]]
     ) -> None:
-        sets = ", ".join(f"{self.quote(c)} = {PH}" for c in columns)
+        sets = ", ".join(f"{self.quote(c)} = {self._value_mark(table, c)}" for c in columns)
         sql = (
             f"UPDATE {self.qualified(table.schema, table.name)} SET {sets} WHERE ROWID = CHARTOROWID({PH})"
         )

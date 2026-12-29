@@ -110,6 +110,16 @@ class Adapter(ABC):
     def qualified(self, schema: str, table: str) -> str:
         return f"{self.quote(schema)}.{self.quote(table)}"
 
+    def _read_expr(self, table: Table, column: str) -> str:
+        """How to select a column: documents are always read as text."""
+        return self.quote(column)
+
+    def _select_list(self, table: Table, columns: Sequence[str]) -> str:
+        return ", ".join(self._read_expr(table, c) for c in columns)
+
+    def _value_mark(self, table: Table, column: str) -> str:
+        return PH
+
     # -- metadata -------------------------------------------------------------
     @abstractmethod
     def server_info(self) -> ServerInfo: ...
@@ -175,7 +185,7 @@ class Adapter(ABC):
         """All rows of some columns in bounded memory. The connection is busy until it ends."""
         cursor = self._stream_cursor()
         try:
-            select_list = ", ".join(self.quote(c) for c in columns)
+            select_list = self._select_list(table, columns)
             cursor.execute(f"SELECT {select_list} FROM {self.qualified(table.schema, table.name)}")
             while True:
                 rows = cursor.fetchmany(size)
@@ -232,7 +242,7 @@ class Adapter(ABC):
         size: int,
     ) -> list[tuple]:
         """Next ``size`` rows ordered by key, as ``(*key, *columns)``."""
-        select_list = ", ".join(self.quote(c) for c in [*key_cols, *columns])
+        select_list = self._select_list(table, [*key_cols, *columns])
         where, params = ("", []) if last_key is None else self._after_clause(table, key_cols, last_key)
         order = ", ".join(self.quote(c) for c in key_cols)
         sql = self._limit_sql(select_list, self.qualified(table.schema, table.name), where, order, size)
@@ -246,7 +256,7 @@ class Adapter(ABC):
         rows: Sequence[tuple[tuple, tuple]],
     ) -> None:
         """Apply ``rows`` of ``(key_values, new_values)``; caller owns the transaction."""
-        sets = ", ".join(f"{self.quote(c)} = {PH}" for c in columns)
+        sets = ", ".join(f"{self.quote(c)} = {self._value_mark(table, c)}" for c in columns)
         where = " AND ".join(f"{self.quote(c)} = {PH}" for c in key_cols)
         sql = f"UPDATE {self.qualified(table.schema, table.name)} SET {sets} WHERE {where}"
         self.execute_many(sql, [(*new, *key) for key, new in rows])
