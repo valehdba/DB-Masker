@@ -112,7 +112,7 @@ class ScanController(QObject):
         if self.state.scan is None:
             return []
         return [f"{t.schema}.{t.table}" for t in self.state.scan.manifest.tables
-                if t.status in ("failed", "cancelled")]
+                if t.status in ("failed", "cancelled", "denied", "rows hidden")]
 
     def cancel(self) -> None:
         if self.worker is not None:

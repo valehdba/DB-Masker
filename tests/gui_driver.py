@@ -7,6 +7,7 @@ import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QApplication
 
 from dbmasker.engine import targets
@@ -19,6 +20,13 @@ def application() -> QApplication:
     app.setApplicationName("DB Masker")
     install("en")
     return app
+
+
+def dispose(window) -> None:
+    """Really delete a closed window: a style change would restyle it with every later test."""
+    window.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    application().processEvents()
 
 
 def wait(condition, seconds: float = 60, what: str = "") -> None:

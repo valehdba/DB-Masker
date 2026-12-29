@@ -36,20 +36,28 @@ def label(text: str = "", name: str = "", wrap: bool = False, selectable: bool =
     return widget
 
 
+class PushButton(QPushButton):
+    """A method of the widget is disconnected with it; a plain function would outlive the button."""
+
+    def __init__(self, text: str, icon: str, token: str) -> None:
+        super().__init__(f" {text}" if icon else text)
+        self.icon_name, self.token = icon, token
+        if icon:
+            self.repaint_icon()
+            theme.changed.connect(self.repaint_icon)
+            self.setIconSize(QSize(16, 16))
+
+    def repaint_icon(self) -> None:
+        self.setIcon(icons.icon(self.icon_name, self.token))
+
+
 def button(text: str, slot: Callable | None = None, style: str = "", tip: str = "", icon: str = "") -> QPushButton:
-    widget = QPushButton(f" {text}" if icon else text)
+    widget = PushButton(text, icon, "on_accent" if style in ("primary", "danger") else "text")
     widget.setAccessibleName(text)
     if slot is not None:
         widget.clicked.connect(lambda _=False: slot())
     widget.setObjectName(style)
     widget.setToolTip(tip)
-    if icon:
-        def paint() -> None:
-            widget.setIcon(icons.icon(icon, "on_accent" if style in ("primary", "danger") else "text"))
-
-        paint()
-        theme.changed.connect(paint, Qt.ConnectionType.AutoConnection)
-        widget.setIconSize(QSize(16, 16))
     return widget
 
 

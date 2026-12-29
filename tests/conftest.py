@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 from support import use_memory_keyring
 
@@ -8,3 +10,6 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.delenv("DBMASKER_TARGETS", raising=False)
     monkeypatch.delenv("DBMASKER_PASSPHRASE", raising=False)
     use_memory_keyring()
+    loaded = sys.modules.get("dbmasker.gui.services.preferences")
+    if loaded is not None:
+        loaded._preferences = None  # it belongs to the home of the test before
