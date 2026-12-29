@@ -2,6 +2,7 @@
 
 import json
 import threading
+from contextlib import contextmanager
 
 import pytest
 from support import ApprovedRunner, approve_target, ready_plan
@@ -55,6 +56,17 @@ def run_ddl(db, *statements):
     for sql in statements:
         db.adapter.execute(sql)
     db.adapter.commit()
+
+
+@contextmanager
+def oracle_feature():
+    """Some editions lack a feature. Only the server's own answer (ORA-00439) skips a test."""
+    try:
+        yield
+    except Exception as exc:
+        if "ORA-00439" not in str(exc):
+            raise
+        pytest.skip(str(exc).split("\n")[0])
 
 
 def refused(db, plan, code, match, **kw):
@@ -124,8 +136,9 @@ def test_engine_specific_block(db):
             owner = db.schema
             admin.execute(f"CREATE OR REPLACE FUNCTION {owner}.dbm_t_pol(s VARCHAR2, o VARCHAR2) RETURN VARCHAR2 "
                           "IS BEGIN RETURN 'id < 10'; END;")
-            admin.execute(f"BEGIN DBMS_RLS.ADD_POLICY('{owner}', '{db.n(NAME)}', 'DBM_T_P', '{owner}', "
-                          "'DBM_T_POL'); END;")
+            with oracle_feature():
+                admin.execute(f"BEGIN DBMS_RLS.ADD_POLICY('{owner}', '{db.n(NAME)}', 'DBM_T_P', '{owner}', "
+                              "'DBM_T_POL'); END;")
             try:
                 found = scan(db.adapter, [owner]).manifest
                 entry = next(x for x in found.tables if x.table == db.n(NAME))
@@ -420,8 +433,9 @@ def test_every_partition_is_sampled(db):
                 *[f"CREATE TABLE dbm_t_comp_{n} PARTITION OF {t} FOR VALUES FROM ({n * 100}) TO ({n * 100 + 100})"
                   for n in range(5)])
     else:
-        less = ", ".join(f"PARTITION p{n} VALUES LESS THAN ({'(' if False else ''}{n * 100 + 100})" for n in range(5))
-        run_ddl(db, f"CREATE TABLE {t} (id INT NOT NULL, x VARCHAR(60)) PARTITION BY RANGE (id) ({less})")
+        less = ", ".join(f"PARTITION p{n} VALUES LESS THAN ({n * 100 + 100})" for n in range(5))
+        with oracle_feature():
+            run_ddl(db, f"CREATE TABLE {t} (id INT NOT NULL, x VARCHAR(60)) PARTITION BY RANGE (id) ({less})")
     db.adapter.execute_many(f"INSERT INTO {t} (id, x) VALUES (\x00, \x00)",
                             [(i, "plain" if i < 400 else f"u{i}@corp.az") for i in range(500)])
     db.adapter.commit()

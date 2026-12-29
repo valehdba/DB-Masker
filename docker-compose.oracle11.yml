@@ -14,8 +14,9 @@ services:
     volumes: [".:/src:ro"]
     working_dir: /src
     environment:
-      PYTHONPATH: /src/src
+      PYTHONPATH: /src/src:/src/tests
       DBMASKER_HOME: /tmp/home
       DBMASKER_TEST_PASSWORD: "${DBM_TEST_PASSWORD:?}"
       DBMASKER_TEST_ORACLE: "oracle11:1521:XE:dbm"
-    command: ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests", "-k", "oracle"]
+    # the first step waits for the server and grants the catalog role the identity checks need
+    command: ["sh", "-c", "python tests/wait_for_databases.py && python -m pytest -q -ra -p no:cacheprovider tests -k oracle"]
