@@ -209,7 +209,8 @@ class OracleAdapter(Adapter):
             fields = {"dbid": str(int(dbid)), "name": str(name), "unique_name": str(unique_name)}
             role = "primary" if db_role == "PRIMARY" else "replica"
             writable = mode == "READ WRITE"
-        except oracledb.Error:
+        except oracledb.Error as exc:
+            self._raise_if_lost(exc)
             unknown.append("V$DATABASE")
         if self.version >= 12 and self._context("CDB_NAME"):
             container = self._context("CON_NAME")
@@ -222,7 +223,8 @@ class OracleAdapter(Adapter):
                                      "TO_NUMBER(SYS_CONTEXT('USERENV', 'CON_ID'))")[0]
                     fields["container_dbid"] = str(int(pdb[0]))
                     writable = bool(writable) and pdb[1] == "READ WRITE"
-                except (oracledb.Error, IndexError):
+                except (oracledb.Error, IndexError) as exc:
+                    self._raise_if_lost(exc)
                     unknown.append("V$PDBS")
         if self.version >= 10:
             node = {"host": self._context("SERVER_HOST"), "instance": self._context("INSTANCE_NAME")}
@@ -230,7 +232,8 @@ class OracleAdapter(Adapter):
             try:
                 row = self.query("SELECT host_name, instance_name FROM v$instance")[0]
                 node = {"host": str(row[0]), "instance": str(row[1])}
-            except oracledb.Error:
+            except oracledb.Error as exc:
+                self._raise_if_lost(exc)
                 node = {}
                 unknown.append("V$INSTANCE")
         return Identity(self.engine, fields, node, role, writable, unknown, str(self.conn.version))

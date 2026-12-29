@@ -3,6 +3,8 @@
 ## 2.1.1 (2026-12-29)
 - When the check before **Start masking** breaks, for example because the connection is lost, the approval is withdrawn and
   the reason is shown.
+- A connection lost while a worker checks the identity of the server is retried. Before, it was reported as a missing
+  privilege and the table failed (seen on MySQL).
 - The buttons of the Execution Center fit in Russian on small windows.
 - The generated SQL scripts are tested with psql, mysql, sqlcmd and SQL*Plus on PostgreSQL 14 and 17, MySQL 8.0,
   SQL Server 2022, Oracle 23ai, and by hand on Oracle 11.2.

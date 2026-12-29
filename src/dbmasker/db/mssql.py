@@ -134,7 +134,8 @@ class MSSQLAdapter(Adapter):
             try:
                 if self.query("SELECT sys.fn_hadr_is_primary_replica(DB_NAME())")[0][0] is False:
                     role = "replica"
-            except pymssql.Error:
+            except pymssql.Error as exc:
+                self._raise_if_lost(exc)
                 role = "unknown"
                 unknown.append("availability group role (VIEW SERVER STATE)")
         self.rollback()
