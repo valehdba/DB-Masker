@@ -15,7 +15,8 @@ More pages, dark and light: [docs/screenshots](docs/screenshots).
 
 Get `DBMasker.exe` from [Releases](https://github.com/valehdba/DB-Masker/releases). No installation
 and no database client are needed. The binaries are not code-signed, so Windows SmartScreen may
-warn on first start; compare the file with `SHA256SUMS.txt`.
+warn on first start; compare the file with `SHA256SUMS.txt`. How to sign them:
+[windows-build.md](docs/windows-build.md#publisher-name-and-signing).
 
 ## Workflow
 

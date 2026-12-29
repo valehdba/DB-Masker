@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.1 (not released)
+- New application icon that stays readable at 16 pixels.
+- The author is shown on the About page and in the file properties of both executables.
+- Releases are signed when a code signing certificate is configured (`docs/windows-build.md`). Without one, Windows still
+  shows an unknown publisher.
+
 ## 2.0.0 (2026-12-29)
 
 ### Changed: action needed

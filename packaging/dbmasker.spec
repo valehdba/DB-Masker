@@ -7,7 +7,8 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
 
 ROOT = Path(SPECPATH).parent
-VERSION = re.search(r'__version__ = "([^"]+)"', (ROOT / "src/dbmasker/__init__.py").read_text())[1]
+ABOUT = dict(re.findall(r'__(version|author)__ = "([^"]+)"', (ROOT / "src/dbmasker/__init__.py").read_text()))
+VERSION, AUTHOR = ABOUT["version"], ABOUT["author"]
 RESOURCES = ROOT / "src" / "dbmasker" / "gui" / "resources"
 missing = [n for n in ("icons", "images/app.svg", *(f"translations/dbmasker_{x}.qm" for x in ("az", "tr", "ru")))
            if not (RESOURCES / n).exists()]
@@ -34,8 +35,8 @@ def version_info(name, description):
     )
 
     numbers = (*map(int, VERSION.split(".")), 0)
-    texts = {"CompanyName": "IKTEX LLC", "FileDescription": description, "FileVersion": VERSION, "InternalName": name,
-             "OriginalFilename": f"{name}.exe", "ProductName": "DB Masker", "ProductVersion": VERSION}
+    texts = {"CompanyName": AUTHOR, "FileDescription": description, "FileVersion": VERSION, "InternalName": name,
+             "OriginalFilename": f"{name}.exe", "ProductName": "DB Masker", "ProductVersion": VERSION, "Comments": f"Author: {AUTHOR}"}
     return VSVersionInfo(
         ffi=FixedFileInfo(filevers=numbers, prodvers=numbers, mask=0x3F, flags=0, OS=0x40004, fileType=1, subtype=0),
         kids=[StringFileInfo([StringTable("040904B0", [StringStruct(k, v) for k, v in texts.items()])]),
