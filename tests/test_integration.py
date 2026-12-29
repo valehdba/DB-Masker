@@ -329,7 +329,12 @@ def kill_masking_sessions(db):
                 + "AND sid <> SYS_CONTEXT('USERENV','SID') AND sid <> \x00 AND username = \x00",
                 (int(own), db.config.user.upper())
             ):
-                admin.execute(f"ALTER SYSTEM KILL SESSION '{int(sid)},{int(serial)}' IMMEDIATE")
+                try:
+                    admin.execute(f"ALTER SYSTEM KILL SESSION '{int(sid)},{int(serial)}' IMMEDIATE")
+                except Exception as exc:
+                    # that session has already ended by itself, or is ending
+                    if not any(code in str(exc) for code in ("ORA-00026", "ORA-00030", "ORA-00031")):
+                        raise
 
 
 def test_survives_killed_session(db):
