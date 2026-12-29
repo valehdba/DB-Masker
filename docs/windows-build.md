@@ -2,7 +2,9 @@
 
 PyInstaller cannot cross-compile: `DBMasker.exe` and `dbmasker-cli.exe` have to be built on Windows. The GitHub
 workflow `ci.yml` (job `windows-exe`) does it for every push to `main` and every pull request, and `release.yml`
-publishes the files when a tag `v*` is pushed.
+publishes the files when a tag `v*` is pushed. A tag always gets a new build with its checks; the database
+tests are repeated only when they have not passed on exactly the same files within seven days. `[skip database tests]` in the tag
+message leaves them out; the run then shows a warning.
 
 ## By hand
 

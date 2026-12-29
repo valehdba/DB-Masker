@@ -8,14 +8,49 @@ permissions:
   contents: read
 
 jobs:
+  # Have the database tests already passed on exactly these files? Any doubt means no, and they run again.
+  evidence:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      skip: ${{ steps.find.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
+          # runs of forks do not count
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=tested-$tree" --jq '
+            [.artifacts[] | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)
+             | .workflow_run.id][0] // empty')
+          if [ -n "$run" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Database tests passed on these files: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" | tee -a "$GITHUB_STEP_SUMMARY"
+          elif gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag" --jq .message 2>/dev/null | grep -qF "[skip database tests]"; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::Database tests were skipped on request (tag message); they have not passed on these files"
+          else
+            echo "No finished test run for these files ($tree): all tests run now" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
   ci:
+    needs: evidence
+    if: ${{ !cancelled() }}
     uses: ./.github/workflows/ci.yml
+    with:
+      skip_databases: ${{ needs.evidence.outputs.skip == 'true' }}
     secrets:  # optional, see docs/windows-build.md
       SIGN_PFX_BASE64: ${{ secrets.SIGN_PFX_BASE64 }}
       SIGN_PFX_PASSWORD: ${{ secrets.SIGN_PFX_PASSWORD }}
 
   publish:
     needs: ci
+    if: ${{ !cancelled() && needs.ci.result == 'success' }}  # skipped database tests must not skip this job
     runs-on: ubuntu-latest
     permissions:
       contents: write

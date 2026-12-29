@@ -359,3 +359,22 @@ def test_icon_and_author():
     assert [data[6 + 16 * n] or 256 for n in range(count)] == [16, 24, 32, 48, 64, 128, 256]
     source = (root / "src" / "dbmasker" / "__init__.py").read_text(encoding="utf-8")
     assert re.search('__author__ = "([^"]+)"', source)[1] == __author__
+
+
+def test_logo_follows_the_theme(window):
+    from dbmasker.gui.components.brand import BrandLogo
+    from dbmasker.gui.design.tokens import theme
+
+    logo, before = BrandLogo(), theme.mode
+    logo.resize(logo.sizeHint())
+    try:
+        seen = []
+        for mode in ("light", "dark"):
+            theme.configure(mode, False, theme.font_size)
+            theme.changed.emit()
+            assert logo.renderer.isValid()
+            seen.append(logo.grab().toImage())
+        assert seen[0] != seen[1]
+    finally:
+        theme.configure(before, False, theme.font_size)
+        theme.changed.emit()

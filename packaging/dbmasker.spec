@@ -10,7 +10,8 @@ ROOT = Path(SPECPATH).parent
 ABOUT = dict(re.findall(r'__(version|author)__ = "([^"]+)"', (ROOT / "src/dbmasker/__init__.py").read_text()))
 VERSION, AUTHOR = ABOUT["version"], ABOUT["author"]
 RESOURCES = ROOT / "src" / "dbmasker" / "gui" / "resources"
-missing = [n for n in ("icons", "images/app.svg", *(f"translations/dbmasker_{x}.qm" for x in ("az", "tr", "ru")))
+missing = [n for n in ("icons", "images/app.svg", "images/azercell-light.svg", "images/azercell-dark.svg",
+                         *(f"translations/dbmasker_{x}.qm" for x in ("az", "tr", "ru")))
            if not (RESOURCES / n).exists()]
 if missing:
     raise SystemExit(f"missing resources: {missing}. Run: python tools/translations.py build")

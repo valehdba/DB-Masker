@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.2 (2026-12-29)
+- Azercell logo on the Dashboard, for light and dark themes.
+- CI tests each database in its own job. A release repeats the database tests only when they have not passed on the same files.
+
 ## 2.0.1 (2026-12-29)
 - New application icon that stays readable at 16 pixels.
 - The author is shown on the About page and in the file properties of both executables.
