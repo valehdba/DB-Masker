@@ -48,6 +48,7 @@ def test_preview_returns_100_short_rows(db):
 
 
 def test_right_click_opens_the_preview(db):
+    pytest.importorskip("PySide6")
     from PySide6.QtWidgets import QApplication
 
     from dbmasker.gui.common import AppState

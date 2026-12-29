@@ -101,7 +101,8 @@ def main() -> int:
 
         found = scan(db.adapter, [db.schema])
         categories = {f.column.lower(): f.category for f in found.findings if f.table == db.n(TABLE)}
-        return categories.get("msisdn") == "phone" and categories.get("email") == "email" and "note" in categories
+        read = not found.errors and found.scanned_tables > 0
+        return read and categories.get("msisdn") == "phone" and categories.get("email") == "email" and "note" in categories
 
     def dry() -> bool:
         return ApprovedRunner(db.config, plan, options(dry_run=True)).run().ok and read() == rows()

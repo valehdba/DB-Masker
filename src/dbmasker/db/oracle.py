@@ -49,7 +49,8 @@ class OracleAdapter(Adapter):
                 raise
             oracle_client.enable()  # the server is too old for the built-in driver
             self._connect()
-        self.version = int(str(self.conn.version).split(".")[0])
+        self.release = tuple(int(n) for n in str(self.conn.version).split(".") if n.isdigit())
+        self.version = self.release[0]
         self.conn.module = "dbmasker"
         # ORDER BY and ">" must use the same rules, or keyset paging over text keys skips rows.
         self.execute("ALTER SESSION SET NLS_SORT = BINARY NLS_COMP = BINARY")
@@ -272,8 +273,8 @@ class OracleAdapter(Adapter):
                            "with EXEMPT ACCESS POLICY)", "no VPD policy")
 
     def _check_redaction(self, table: Table) -> Capability:
-        if self.version < 11:
-            return Capability("redaction", NOT_APPLICABLE, "no data redaction before Oracle 11.2")
+        if self.release < (11, 2, 0, 4):  # neither the feature nor its views exist
+            return Capability("redaction", NOT_APPLICABLE, "no data redaction before Oracle 11.2.0.4")
         if self.config.sysdba or self._has_privilege("EXEMPT REDACTION POLICY"):
             return Capability("redaction", PASS, "this account always reads real values")
         if not self._readable("redaction_policies"):

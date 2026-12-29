@@ -252,9 +252,8 @@ or the `DBMASKER_ORACLE_CLIENT` variable) at it. Restart the application after a
 On Linux the folder must also be in `LD_LIBRARY_PATH`. Instant Client 19 needs the Microsoft
 Visual C++ 2017 runtime, and 11.2 needs the 2005 SP1 runtime.
 
-Tested: 18c XE and 23ai Free. **Known problem in this version: on 11.2 before 11.2.0.4 scan and dry run work, but
-masking is refused**, because the program looks for `REDACTION_POLICIES`, which those releases do not have. **9i, 10g, 11.1, 12c, 19c and 21c have not
-been tested**; `tests/version_matrix.py` produces the evidence on a disposable server of yours.
+Tested: 11.2.0.2 XE (through Instant Client 19), 18c XE and 23ai Free. **9i, 10g, 11.1, 11.2.0.4, 12c, 19c and 21c have
+not been tested**; `tests/version_matrix.py` produces the evidence on a disposable server of yours.
 
 ## JSON and XML
 

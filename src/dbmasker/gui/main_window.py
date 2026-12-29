@@ -30,7 +30,7 @@ from dbmasker.gui.components.basics import Badge, ToolButton, label, scrolled
 from dbmasker.gui.components.options import OptionsPanel
 from dbmasker.gui.design import icons
 from dbmasker.gui.design.tokens import ACCENTS, theme
-from dbmasker.gui.i18n import tr
+from dbmasker.gui.i18n import LANGUAGES, install, tr
 from dbmasker.gui.pages.about import AboutPage
 from dbmasker.gui.pages.connections import ConnectionsPage
 from dbmasker.gui.pages.dashboard import DashboardPage
@@ -351,7 +351,8 @@ class MainWindow(QMainWindow):
         row.addWidget(self.environment)
         self.bell = ToolButton("bell", tr("Notifications"), self._show_notices)
         self.theme_button = ToolButton("sun", tr("Theme"), self._theme_menu)
-        for widget in (self.bell, self.theme_button, ToolButton("settings", tr("Settings (Ctrl+,)"),
+        self.language_button = ToolButton("globe", tr("Language"), self._language_menu)
+        for widget in (self.bell, self.language_button, self.theme_button, ToolButton("settings", tr("Settings (Ctrl+,)"),
                                                                 lambda: self.go("settings"))):
             row.addWidget(widget)
         return bar
@@ -434,6 +435,8 @@ class MainWindow(QMainWindow):
             (command, tr("Switch between light and dark"), "moon",
              lambda: self.prefs.set("theme", "light" if theme.dark else "dark")),
         ]
+        found += [(tr("Language"), name, "globe", lambda v=code: self.prefs.set("language", v))
+                  for code, name in LANGUAGES.items()]
         found += [(tr("Connection"), name, "database", lambda n=name: (self.go("connections"),
                                                                        self.pages["connections"].open_profile(n)))
                   for name in profiles.load()]
@@ -524,6 +527,19 @@ class MainWindow(QMainWindow):
             action.triggered.connect(lambda _=False, v=value: self.prefs.set("theme", v))
         menu.exec(self.theme_button.mapToGlobal(self.theme_button.rect().bottomLeft()))
 
+    def _languages(self) -> QMenu:
+        """Every language under its own name, so that it is found from any other one."""
+        menu = QMenu(self)
+        for value, text in (("system", tr("System")), *LANGUAGES.items()):
+            action = menu.addAction(text)
+            action.setCheckable(True)
+            action.setChecked(self.prefs.get("language") == value)
+            action.triggered.connect(lambda _=False, v=value: self.prefs.set("language", v))
+        return menu
+
+    def _language_menu(self) -> None:
+        self._languages().exec(self.language_button.mapToGlobal(self.language_button.rect().bottomLeft()))
+
     def _preference(self, key: str) -> None:
         if key in ("theme", "compact", "font_size", "accent"):
             self._apply_theme()
@@ -534,12 +550,10 @@ class MainWindow(QMainWindow):
 
     def _rebuild(self) -> None:
         """A new window in the chosen language. Connection, scan, plan and running work stay."""
-        from dbmasker.gui.i18n import install
-
         install(self.prefs.get("language"))
         fresh = MainWindow(self.state, self.scans, self.jobs)
         fresh.setGeometry(self.geometry())
-        fresh.go("settings")
+        fresh.go(next(name for name, page in self.pages.items() if page is self.current()))
         QApplication.instance().setProperty("main_window", fresh)
         fresh.show()
         self.keep_state = True

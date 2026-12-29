@@ -15,7 +15,7 @@
 - New desktop interface: dashboard, connection check, database explorer, scan, own classification rules,
   relationships, plan designer with undo, policies, validation, execution with live figures, job history,
   verification, reports (HTML, PDF, XLSX, CSV, JSON), settings and logs. Light, dark and high contrast.
-  English, Azerbaijani, Turkish and Russian.
+  English, Azerbaijani, Turkish and Russian, chosen from the globe button in the top bar.
 - Shared mapping profiles: equal values become equal results in several databases and engines.
 - Discovery profile for telecom and Azerbaijan: MSISDN in every notation, SIM and device ids, local ids.
 - Coverage of every table and column in each scan, spread sampling over partitions, `--deep`, `--inventory`,

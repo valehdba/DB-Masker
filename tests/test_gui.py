@@ -274,6 +274,29 @@ def test_the_language_changes_while_the_plan_stays(window):
         install("en")
 
 
+def test_english_can_be_chosen_from_any_language(window):
+    app = driver.application()
+    install("az")
+    window.prefs.set("language", "az")
+    driver.wait(lambda: app.property("main_window") not in (None, window), what="Azerbaijani window")
+    azeri = app.property("main_window")
+    azeri.go("plans")
+    actions = {a.text(): a for a in azeri._languages().actions()}
+    assert {"English", "Azərbaycanca", "Türkçe", "Русский"} <= set(actions) and actions["Azərbaycanca"].isChecked()
+    assert "English" in [text for _, text, _, _ in azeri.commands()]
+    actions["English"].trigger()
+    driver.wait(lambda: app.property("main_window") is not azeri, what="English window")
+    english = app.property("main_window")
+    try:
+        assert english.current() is english.pages["plans"]  # the page stays
+        assert english.sidebar.buttons["execution"][0].text().strip() == "Execution Center"
+    finally:
+        english.close()
+        driver.dispose(english)
+        app.setProperty("main_window", None)
+        install("en")
+
+
 # -- own rules ----------------------------------------------------------------------------
 def test_own_rules_find_values_and_survive_a_restart():
     rule = custom.CustomRule("loyalty", "Loyalty number", ["loyalty_no"], ["LC-999999"])

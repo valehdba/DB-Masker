@@ -713,3 +713,17 @@ def test_a_passphrase_seals_a_plan_without_the_credential_store(monkeypatch):
     monkeypatch.setattr(secretstore, "_backend", lambda: pytest.fail("the credential store was used"))
     plan = approval.seal(MaskPlan([TablePlan("s", "t", [MaskRule("c", "email")])]), "correct horse")
     assert approval.sealed(plan, "correct horse") and not approval.sealed(plan, "wrong")
+
+
+@pytest.mark.parametrize("release, known", [((11, 2, 0, 2, 0), True), ((10, 2, 0, 5, 0), True), ((11, 2, 0, 4, 0), False),
+                                            ((19, 3, 0, 0, 0), False)])
+def test_redaction_is_unknown_only_where_oracle_has_it(release, known, monkeypatch):
+    from dbmasker.db.oracle import OracleAdapter
+
+    adapter = OracleAdapter.__new__(OracleAdapter)
+    adapter.release, adapter.version = release, release[0]
+    adapter.config = type("Config", (), {"sysdba": False})()
+    monkeypatch.setattr(adapter, "_has_privilege", lambda name: False)
+    monkeypatch.setattr(adapter, "_readable", lambda *views: None)
+    found = adapter._check_redaction(Table("S", "T", []))
+    assert found.status == ("NOT APPLICABLE" if known else "UNKNOWN")
